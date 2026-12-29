@@ -1,6 +1,8 @@
 name: Assemble ManandEmu binary files
 on:
-  workflow_dispatch:
+  push:
+    branches: [manandemu]
+    paths: ['.manandemu-parts/**', '.github/workflows/manandemu-assemble.yml']
 permissions:
   contents: write
 jobs:
