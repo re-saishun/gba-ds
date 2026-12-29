@@ -565,7 +565,7 @@ static bool extract(const char* romPath, const char* gameCode, const char* outPn
 		if (!want && like >= 0) /* (the harness: says how it compares, for the logo cases) */
 			fprintf(stderr, "logo print: %s (%d.%03d)\n", like ? "like" : "unlike", dist / 1000, dist % 1000);
 		if (unknownRom && like == 0) {
-			/* The release's logo from a ROM GBA DS doesn't know, not like the release's
+			/* The release's logo from a ROM ManandEmu doesn't know, not like the release's
 			 * (GEN-24): not kept; the game's name meanwhile, and this ROM file isn't
 			 * tried again by this version */
 			fprintf(stderr, "logo: %s from %s (CRC32 %08x, not a known dump) is %dx%d, not like the release's logo "

@@ -88,7 +88,7 @@ static bool ra_host_allowed(const char* host) {
 #ifdef __ANDROID__
 /* A local proxy app's server (Settings > System > RAOfflineProxy): two
  * files in the app's private folder, which other apps can't write. ra-host-allow
- * is the player's yes (made and removed only from GBA DS's Settings); ra-host-override
+ * is the player's yes (made and removed only from ManandEmu's Settings); ra-host-override
  * the server the proxy app sent (RetroAchievementsHostOverrideReceiver, which takes
  * it only while ra-host-allow is there). The override counts only with the yes. */
 static bool app_file(const char* name, char* path, size_t n) {
@@ -1547,7 +1547,7 @@ void ra_init(const Config* c) {
 		sys_setting("global.retroachievements.token", sysToken, sizeof(sysToken));
 		char hc[16] = "";
 		sys_setting("global.retroachievements.hardcore", hc, sizeof(hc));
-		if (!strcmp(hc, "1") && !cfg->raHardcore) fprintf(stderr, "ra: EmulationStation's hardcore setting isn't used (hardcore is a GBA DS setting: ra_hardcore)\n");
+		if (!strcmp(hc, "1") && !cfg->raHardcore) fprintf(stderr, "ra: EmulationStation's hardcore setting isn't used (hardcore is a ManandEmu setting: ra_hardcore)\n");
 		if (strcmp(enabled, "1") && strcmp(cfg->raMode, "1")) {
 			if (raUser[0]) fprintf(stderr, "ra: off (RetroAchievements is switched off in EmulationStation)\n");
 			raUser[0] = 0;

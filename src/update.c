@@ -55,7 +55,7 @@ static struct {
 static void save_state_file(void) {
 	FILE* f = fopen(U.stateFile, "w");
 	if (!f) return;
-	fprintf(f, "# GBA DS updates (the game list's Settings > Updates)\n");
+	fprintf(f, "# ManandEmu updates (the game list's Settings > Updates)\n");
 	fprintf(f, "last_check = %ld\n", U.info.lastCheck);
 	if (U.skip[0]) fprintf(f, "skip = %s\n", U.skip);
 	if (U.autoCfg >= 0) fprintf(f, "auto = %d\n", U.autoCfg);
@@ -409,7 +409,7 @@ static bool write_file(struct VFile* vf, const char* dest, bool exec) {
 typedef struct { char from[1100], to[1100]; } Move;
 
 /* Unpack the release zip: gba-ds/... into the app's folder, the other
- * top-level files (GBA DS.sh, images/) beside it if they're there already.
+ * top-level files (ManandEmu.sh, images/) beside it if they're there already.
  * Everything is written as name.new first, then renamed over the old files
  * (a running program or script keeps its old copy). The player's
  * gba-ds.cfg is kept. */
@@ -591,14 +591,14 @@ static void android_poll(void) {
 	}
 	if (st == -3) {
 		error_text(true,
-		         N_("Android won't install v%s over this copy of GBA DS: it was signed with another key (a test build?). "
-		         "Uninstall GBA DS, then install the new version from github.com/kyannon/gba-ds/releases. Your files in "
-		         "the GBA DS folder are kept."), U.info.version);
+		         N_("Android won't install v%s over this copy of ManandEmu: it was signed with another key (a test build?). "
+		         "Uninstall ManandEmu, then install the new version from github.com/kyannon/gba-ds/releases. Your files in "
+		         "the ManandEmu folder are kept."), U.info.version);
 	} else if (st == -5) {
 		error_text(true,
-		         N_("Android won't install v%s over this copy of GBA DS: this copy is a test build made after it, and "
-		         "Android doesn't go back to an earlier build. Keep this one, or uninstall GBA DS and install v%s from "
-		         "github.com/kyannon/gba-ds/releases (your files in the GBA DS folder are kept)."), U.info.version,
+		         N_("Android won't install v%s over this copy of ManandEmu: this copy is a test build made after it, and "
+		         "Android doesn't go back to an earlier build. Keep this one, or uninstall ManandEmu and install v%s from "
+		         "github.com/kyannon/gba-ds/releases (your files in the ManandEmu folder are kept)."), U.info.version,
 		         U.info.version);
 	} else if (st == -4) {
 		error_text(true, N_("There isn't enough storage free to install the update."));

@@ -12,6 +12,7 @@
 #include "emu.h"
 #include "paths.h"
 #include "profiles.h"
+#include "game.h"
 
 #include <EGL/egl.h>
 #include <android/log.h>
@@ -116,7 +117,7 @@ void android_data_setup(void) {
 void android_config_defaults(Config* c) {
 	/* shared storage ignores case: this is also a folder called GBA */
 	snprintf(c->romDir, sizeof(c->romDir), "/storage/emulated/0/ROMs/gba");
-	/* GBADS_HOME is "GBA DS" on the internal storage (or, without All files
+	/* GBADS_HOME is "ManandEmu" on the internal storage (or, without All files
 	 * access, the app's folder), laid out like the ROCKNIX install folder:
 	 * states/ (the default state_dir), logos/ and overlays/ (asset_dir),
 	 * cheats/, screenshots/, gba-ds.log */
@@ -139,11 +140,11 @@ void android_config_defaults(Config* c) {
 			              "<CODE>-top.png and <CODE>-bottom.png are for one game.\n"
 			              "To use them, set Display > Overlays in the pause menu to Custom (in /overlays). Which Screen\n"
 			              "there picks the screens: Both, Top Only or Bottom Only. Swapping screens doesn't move them.\n"
-			              "A screen with no file of its own gets GBA DS's generated bezel in its default colors.\n\n"
+			              "A screen with no file of its own gets ManandEmu's generated bezel in its default colors.\n\n"
 			              "Names for one scaling or screen shape, and more, in the wiki:\n"
 			              "https://github.com/kyannon/gba-ds/wiki/Overlays\n" },
 			{ "bios", "Optional: your own GBA BIOS, as gba_bios.bin (16 KB), for save states made with one.\n"
-			          "Switch it on in Settings > System > GBA BIOS. Off, games run with GBA DS's built-in BIOS.\n" },
+			          "Switch it on in Settings > System > GBA BIOS. Off, games run with ManandEmu's built-in BIOS.\n" },
 			{ "logos", "Optional: your own logo images (<CODE>.png or .bmp) override the ones extracted from the games.\n" },
 			{ "screenshots", NULL },
 		};
@@ -350,7 +351,7 @@ void android_perf_tick(void) {
  * GammaOS (RG DS, RG DS Plus) gives an app both panels only when Dual-Stack
  * Display is on for it, kept as the system property persist.gammaos.dualstack.pkgs
  * (a comma-separated list of packages; DraStic is on it by default). An app can't
- * set a persist. property, so GBA DS says so (library.c gammaos_note). */
+ * set a persist. property, so ManandEmu says so (library.c gammaos_note). */
 #define GBADS_PACKAGE "io.github.kyannon.gbads"
 static char dsPkgs[1024];
 static void ds_read(void* cookie, const char* name, const char* value, uint32_t serial) {
@@ -371,7 +372,7 @@ int android_gammaos_dualstack(void) { /* HW-5 */
 		if (n == strlen(GBADS_PACKAGE) && !strncmp(p, GBADS_PACKAGE, n)) on = true;
 		p += n + (p[n] == ',');
 	}
-	fprintf(stderr, "GammaOS: Dual-Stack Display %s for GBA DS (persist.gammaos.dualstack.pkgs = %s)\n", on ? "on" : "off", dsPkgs[0] ? dsPkgs : "(not set)");
+	fprintf(stderr, "GammaOS: Dual-Stack Display %s for ManandEmu (persist.gammaos.dualstack.pkgs = %s)\n", on ? "on" : "off", dsPkgs[0] ? dsPkgs : "(not set)");
 	return on ? 1 : 0;
 }
 
@@ -685,6 +686,125 @@ JNIEXPORT void JNICALL Java_io_github_kyannon_gbads_GbaDsActivity_nativeFolderPi
 	}
 	pthread_mutex_unlock(&pickLock);
 	if (p) (*env)->ReleaseStringUTFChars(env, path, p);
+}
+
+/* ------------------------------------------------------------- ManandEmu NDS + overlay */
+
+static pthread_mutex_t ndsLock = PTHREAD_MUTEX_INITIALIZER;
+static int ndsState; /* 0 idle, 1 player running, 2 player finished */
+
+JNIEXPORT void JNICALL Java_io_github_kyannon_gbads_GbaDsActivity_nativeNdsFinished(JNIEnv* env, jclass cls) {
+	(void) env, (void) cls;
+	pthread_mutex_lock(&ndsLock);
+	ndsState = 2;
+	pthread_mutex_unlock(&ndsLock);
+}
+
+bool android_run_nds(const char* romPath) {
+	JNIEnv* env = (JNIEnv*) SDL_AndroidGetJNIEnv();
+	jobject activity = (jobject) SDL_AndroidGetActivity();
+	if (!env || !activity) return false;
+	jclass cls = (*env)->GetObjectClass(env, activity);
+	jmethodID m = (*env)->GetMethodID(env, cls, "launchNds", "(Ljava/lang/String;)Z");
+	bool ok = false;
+	if (m) {
+		pthread_mutex_lock(&ndsLock);
+		ndsState = 1;
+		pthread_mutex_unlock(&ndsLock);
+		jstring jpath = (*env)->NewStringUTF(env, romPath);
+		ok = (*env)->CallBooleanMethod(env, activity, m, jpath);
+		(*env)->DeleteLocalRef(env, jpath);
+	}
+	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env), ok = false;
+	(*env)->DeleteLocalRef(env, cls);
+	(*env)->DeleteLocalRef(env, activity);
+	if (!ok) return false;
+	bool quitSeen = false;
+	/* Wait for the player: SDL is paused behind it; poll the flag the
+	 * player's onDestroy sets through nativeNdsFinished. */
+	for (;;) {
+		pthread_mutex_lock(&ndsLock);
+		int st = ndsState;
+		pthread_mutex_unlock(&ndsLock);
+		if (st == 2) break;
+		/* Pump events: SDLActivity.onPause blocks the UI thread until the
+		 * native thread acknowledges the pause through the event queue.
+		 * Sleeping here without pumping deadlocked that handshake, so
+		 * Android killed/restarted the process before the game appeared
+		 * (0.6.0 NDS boot crash). */
+		/* Pump so SDL's pause/resume handshake completes, then consume
+		 * everything queued behind the player. Lifecycle events must NOT
+		 * be re-pushed: 0.6.1 re-pushed them, so each pump re-queued the
+		 * same WILLENTERBACKGROUND and the pause sequence never finished
+		 * (isPausing waits for the event count to drain) -- the process
+		 * was killed/restarted instead of showing the NDS game. Fresh
+		 * foreground events are generated when the player returns. */
+		SDL_PumpEvents();
+		{ SDL_Event ev[32]; int n;
+		  while ((n = SDL_PeepEvents(ev, 32, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT)) > 0)
+			for (int i = 0; i < n; ++i)
+				if (ev[i].type == SDL_QUIT) quitSeen = true;
+		}
+		SDL_Delay(50);
+	}
+	if (quitSeen) { SDL_Event q; memset(&q, 0, sizeof(q)); q.type = SDL_QUIT; SDL_PushEvent(&q); }
+	return true;
+}
+
+void android_touch_overlay(bool inGame, const char* mode) {
+	JNIEnv* env = (JNIEnv*) SDL_AndroidGetJNIEnv();
+	jobject activity = (jobject) SDL_AndroidGetActivity();
+	if (!env || !activity) return;
+	jclass cls = (*env)->GetObjectClass(env, activity);
+	jmethodID m = (*env)->GetMethodID(env, cls, "setTouchOverlay", "(ZLjava/lang/String;)V");
+	if (m) {
+		jstring jmode = (*env)->NewStringUTF(env, mode ? mode : "auto");
+		(*env)->CallVoidMethod(env, activity, m, inGame, jmode);
+		(*env)->DeleteLocalRef(env, jmode);
+	}
+	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+	(*env)->DeleteLocalRef(env, cls);
+	(*env)->DeleteLocalRef(env, activity);
+}
+
+void android_learning_panel(bool show, const char* mode) {
+	JNIEnv* env = (JNIEnv*) SDL_AndroidGetJNIEnv();
+	jobject activity = (jobject) SDL_AndroidGetActivity();
+	if (!env || !activity) return;
+	jclass cls = (*env)->GetObjectClass(env, activity);
+	jmethodID m = (*env)->GetMethodID(env, cls, "setLearningPanel", "(ZLjava/lang/String;)V");
+	if (m) {
+		jstring jmode = (*env)->NewStringUTF(env, mode ? mode : "second");
+		(*env)->CallVoidMethod(env, activity, m, show, jmode);
+		(*env)->DeleteLocalRef(env, jmode);
+	}
+	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+	(*env)->DeleteLocalRef(env, cls);
+	(*env)->DeleteLocalRef(env, activity);
+}
+
+/* ManandEmu 0.6.3: raw Primary framebuffer for OCR (no PixelCopy). */
+JNIEXPORT jint JNICALL Java_io_github_kyannon_gbads_GbaDsActivity_nativeCaptureFrame(
+        JNIEnv* env, jclass cls, jintArray out) {
+	(void) cls;
+	static uint32_t px[GBA_W * GBA_H];
+	int w = 0, h = 0;
+	if (!game_capture_frame(px, GBA_W * GBA_H, &w, &h)) return 0;
+	if ((*env)->GetArrayLength(env, out) < w * h) return 0;
+	(*env)->SetIntArrayRegion(env, out, 0, w * h, (const jint*) px);
+	return (w << 16) | h;
+}
+
+void android_learn_setup(void) {
+	JNIEnv* env = (JNIEnv*) SDL_AndroidGetJNIEnv();
+	jobject activity = (jobject) SDL_AndroidGetActivity();
+	if (!env || !activity) return;
+	jclass cls = (*env)->GetObjectClass(env, activity);
+	jmethodID m = (*env)->GetMethodID(env, cls, "showLearnSetup", "()V");
+	if (m) (*env)->CallVoidMethod(env, activity, m);
+	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+	(*env)->DeleteLocalRef(env, cls);
+	(*env)->DeleteLocalRef(env, activity);
 }
 
 /* ------------------------------------------------------------- second screen */

@@ -23,5 +23,8 @@ void hotkeys_resolve(const Config* cfg, int* mod, int btn[HK_COUNT], bool log);
 void hotkeys_resolve_holds(const Config* cfg, int mod, int hold[HOLD_COUNT], bool log);
 /* Settings > Hotkeys: a screen of its own, until Done. */
 void hotkeys_run(Config* cfg);
+/* ManandEmu 0.6.0: per-core profiles (0 = GB Family hk_gba_, 1 = NDS hk_nds_) */
+void hotkeys_run_core(Config* cfg, int core);
+void hotkeys_resolve_core(const Config* cfg, int core, int* mod, int btn[HK_COUNT], bool log);
 
 #endif

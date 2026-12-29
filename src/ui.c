@@ -253,7 +253,7 @@ static void push_finger(Uint32 type, float x, float y) {
 }
 
 #ifdef __wasi__
-/* State Saver's GBA DS tab: a touch on the page (x, y fractions of the window) */
+/* State Saver's ManandEmu tab: a touch on the page (x, y fractions of the window) */
 __attribute__((export_name("web_touch"))) void web_touch(int type, float x, float y) {
 	push_finger(type == 1 ? SDL_FINGERDOWN : type == 2 ? SDL_FINGERUP : SDL_FINGERMOTION, x, y);
 }
@@ -739,7 +739,7 @@ bool ui_init(Config* c, bool wantDual) {
 	double tUi = trace_ms();
 	cfg = c;
 	debug = getenv("GBADS_DEBUG") != NULL;
-	SDL_SetHint(SDL_HINT_APP_NAME, "GBA DS");
+	SDL_SetHint(SDL_HINT_APP_NAME, "ManandEmu");
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, cfg->filter == FILTER_SMOOTH ? "linear" : "nearest");
 #ifdef __ANDROID__
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft");
@@ -780,7 +780,7 @@ bool ui_init(Config* c, bool wantDual) {
 	 * the other window), or failing that with a software renderer. */
 	/* (GBADS_WINDOW: tools/androidtest, a window of that size, as SDL's
 	 * offscreen driver makes a full-screen one 1024x768) */
-	if (!create_view(&views[0], 0, "GBA DS", !getenv("GBADS_WINDOW"), 1024, 768)) return false;
+	if (!create_view(&views[0], 0, "ManandEmu", !getenv("GBADS_WINDOW"), 1024, 768)) return false;
 	nViews = 1;
 	tUi = trace_since("ui_init: game screen's window and renderer made", tUi);
 	int sw, sh, w0, h0;
@@ -828,7 +828,7 @@ bool ui_init(Config* c, bool wantDual) {
 	 * display, the second screen drawn in software and put on the panel */
 	int lw, lh;
 	if (displays < 2 && strcmp(cfg->layout, "single") && drmlease_open(&lw, &lh)) {
-		if (!create_view(&views[0], 0, "GBA DS", fullscreen, 720, 480)) return false;
+		if (!create_view(&views[0], 0, "ManandEmu", fullscreen, 720, 480)) return false;
 		/* (ARGB8888 is the panel's XRGB8888: copied as it is) */
 		if (create_software_view(&views[1], lw, lh, SDL_PIXELFORMAT_ARGB8888)) {
 			nViews = 2;
@@ -851,11 +851,11 @@ bool ui_init(Config* c, bool wantDual) {
 		 * (its dualscreen.js), and lights the second panel (DEVICE_SECOND_SCREEN,
 		 * DSI-1) only while a window covers it: the window on that panel says so */
 		const char* secondOut = getenv("DEVICE_SECOND_SCREEN");
-		const char* titles[2] = { "GBA DS", "GBA DS map" };
+		const char* titles[2] = { "ManandEmu", "ManandEmu map" };
 		for (int i = 0; i < 2 && secondOut && secondOut[0]; ++i) {
 			const char* name = SDL_GetDisplayName(i);
 			if (name && !strcmp(name, secondOut)) {
-				titles[i] = "GBA DS Bottom screen";
+				titles[i] = "ManandEmu Bottom screen";
 				fprintf(stderr, "display %d (%s) is the system's second screen: its window is named for it\n", i, name);
 			}
 		}
@@ -874,7 +874,7 @@ bool ui_init(Config* c, bool wantDual) {
 			if (SDL_GetDesktopDisplayMode(0, &m) == 0 && m.w > 0 && m.h > 0) ww = m.w, wh = m.h;
 			fprintf(stderr, "BananaOS: both panels as one window, %dx%d\n", ww, wh);
 		}
-		if (!create_view(&views[0], 0, "GBA DS", fullscreen, ww, wh)) return false;
+		if (!create_view(&views[0], 0, "ManandEmu", fullscreen, ww, wh)) return false;
 	}
 	ui_layout();
 	return true;
@@ -1192,6 +1192,11 @@ static void layout_screens(void) {
 		if (gap > 0) lay = h > w ? "span-v" : "span-h";
 		else lay = w >= h * 18 / 10 ? "span-h" : h >= w * 12 / 10 ? "span-v" : "single";
 	}
+	/* 0.6.5 Single Screen Mode: one screen over the whole display even
+	 * on a wide phone (span-h used to cut it in half and leave the game
+	 * in the left half with the right half black). The picture then
+	 * fits the full height, centred horizontally (fit_rect). */
+	if (cfg->singleScreen && face == UI_FACE_GAME && gap == 0) lay = "single";
 	/* HW-14: a small display cut in two by itself (Android, no hinge; the CAT
 	 * S22 Flip's 480x640): each half too small for the game list (GEN-19's
 	 * measure), so it's cut as one display is instead, One display's Game only
@@ -1212,6 +1217,7 @@ static void layout_screens(void) {
 		int s = (w - gap) / 2;
 		screens[0] = (Screen) { 0, { 0, 0, s, h } };
 		screens[1] = (Screen) { 0, { s + gap, 0, w - s - gap, h } };
+		/* 0.6.7 full-bleed: exact halves, no margin/divider between them */
 	} else if (!strcmp(lay, "span-v")) {
 		nScreens = 2;
 		int s = (h - gap) / 2;
@@ -1227,7 +1233,8 @@ static void layout_screens(void) {
 		/* HW-14: a small display's Game only (the default) is automatic: both screens,
 		 * but the whole display for a game with nothing but its logo for the second */
 		if (smallSplit && !strcmp(sl, "off") && !(face == UI_FACE_GAME && gameAlone)) sl = "auto";
-		bool together = strcmp(sl, "off") != 0 && strcmp(sl, "single") != 0 && face != UI_FACE_MENU;
+		bool together = strcmp(sl, "off") != 0 && strcmp(sl, "single") != 0 && face != UI_FACE_MENU
+			&& !(cfg->singleScreen && face == UI_FACE_GAME); /* ManandEmu Single Screen Mode */
 		if (together) {
 			bool side = !strcmp(sl, "side") || (!strcmp(sl, "auto") && w >= h);
 			int pct = !strcmp(cfg->singleSize, "small") ? 30 : !strcmp(cfg->singleSize, "medium") ? 40 : 50;
@@ -1428,7 +1435,7 @@ static void evdev_touch_poll(void) {
 			evAx[a].min = ai.minimum, evAx[a].max = ai.maximum;
 		}
 		if (cfg->touchRotate < 0) cfg->touchRotate = evAx[0].max - evAx[0].min >= evAx[1].max - evAx[1].min ? 0 : 90;
-		/* ours alone while GBA DS runs (fails if another program holds it) */
+		/* ours alone while ManandEmu runs (fails if another program holds it) */
 		int grab = ioctl(evTouchFd, EVIOCGRAB, 1);
 		char name[64] = "?";
 		ioctl(evTouchFd, EVIOCGNAME(sizeof(name)), name);
@@ -1473,7 +1480,7 @@ static void evdev_touch_poll(void) {
 	}
 }
 
-/* GBA DS's own volume, where the system leaves the volume keys to the
+/* ManandEmu's own volume, where the system leaves the volume keys to the
  * program running (launch.sh sets GBADS_VOLUME to the file that keeps it:
  * the RG DS Plus's Stock Linux OS, whose ports play straight to the sound card).
  * The keys come as key events, from their input device, or as raw joystick
@@ -1697,7 +1704,7 @@ bool ui_events(void) {
 		}
 		case SDL_FINGERDOWN:
 		case SDL_FINGERUP:
-		case SDL_FINGERMOTION:
+		case SDL_FINGERMOTION: {
 #if defined(__linux__) && !defined(__ANDROID__) && !defined(__wasi__)
 			if (evTouchFd >= 0) break; /* (touch_device: read there) */
 #endif
@@ -1710,6 +1717,7 @@ bool ui_events(void) {
 			queue_pointer(ev.type == SDL_FINGERDOWN ? 1 : ev.type == SDL_FINGERUP ? 2 : 3,
 			              view_of_window(ev.tfinger.windowID), ev.tfinger.x, ev.tfinger.y, true);
 			break;
+		}
 		case SDL_MOUSEBUTTONDOWN:
 		case SDL_MOUSEBUTTONUP: {
 			static int clicksLogged;
@@ -2006,7 +2014,7 @@ const char* ui_filter_note(int filter, bool* grey) {
 	int fit = ui_filter_fit(filter);
 	*grey = fit == UPSCALE_TOO_HEAVY || fit == UPSCALE_NO_GL;
 	if (fit == UPSCALE_TOO_HEAVY) return N_("Too heavy for this device's graphics chip: drawn as Sharp here. Kept for a device that can run it.");
-	if (fit == UPSCALE_NO_GL) return N_("Needs OpenGL ES, which GBA DS isn't drawing with here: drawn as Sharp.");
+	if (fit == UPSCALE_NO_GL) return N_("Needs OpenGL ES, which ManandEmu isn't drawing with here: drawn as Sharp.");
 	if (fit == UPSCALE_UNTRIED) return N_("Heavy: not yet tried on this device's graphics chip, so it may not run at full speed.");
 	return NULL;
 }
@@ -3493,7 +3501,7 @@ static SDL_Surface* extracted_surface(const char* path) {
 }
 
 /* A release's extracted logo already in logos/ that isn't like the release's (GEN-24): made
- * by a version from before that rule from a ROM GBA DS doesn't know (a translation's title
+ * by a version from before that rule from a ROM ManandEmu doesn't know (a translation's title
  * over the logo's layer: junk). Deleted, so it's made again (from a ROM it's like, or the
  * game's name shows). Each file looked at once a run. */
 static void extracted_vet(const char* code, const char* path) {
@@ -3525,7 +3533,7 @@ static void extracted_vet(const char* code, const char* path) {
 		like = logo_print_check(code, rgba, c->w, c->h, &dist);
 	}
 	if (like == 0) {
-		fprintf(stderr, "logo: %s (%dx%d) isn't like the release's logo (print %d.%03d off; made from a ROM GBA DS "
+		fprintf(stderr, "logo: %s (%dx%d) isn't like the release's logo (print %d.%03d off; made from a ROM ManandEmu "
 		                "doesn't know): deleted, to be made again\n",
 		        path, c->w, c->h, dist / 1000, dist % 1000);
 		remove(path);
@@ -4247,6 +4255,15 @@ static void accent_build(void) {
 	}
 	accentSet[AC_HI] = hi;
 	accentSet[AC_HI_INK] = hiInk;
+	/* 0.6.7: a green/teal accent (saved prefs) must not paint a green
+	 * outline/ring/edge round screens and keys: those roles keep the
+	 * neutral purple; the accent body colours stay as chosen. */
+	if (accents[accentIdx].hue >= 110 && accents[accentIdx].hue <= 200) {
+		accentSet[AC_EDGE] = accBase[AC_EDGE];
+		accentSet[AC_SEL_RING] = accBase[AC_SEL_RING];
+		accentSet[AC_SEL_BORDER] = accBase[AC_SEL_BORDER];
+		accentSet[AC_LIT_BORDER] = accBase[AC_LIT_BORDER];
+	}
 	accentValid = true;
 }
 void ui_accent(const char* id) {

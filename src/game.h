@@ -20,5 +20,8 @@ enum GameExit game_run(Config* cfg, const char* rom, bool fromLibrary);
 void game_page_icon(int scr, int icon, SDL_Rect box, SDL_Color fg, SDL_Color bg);
 /* states/prefs.cfg: the pause menu's choices and the game list's Performance setting */
 void prefs_save(Config* cfg);
+/* ManandEmu Learning OCR: copy the last raw Primary frame (ARGB, picture
+ * only: 240x160 GBA / 160x144 GB). False before the first frame. */
+bool game_capture_frame(uint32_t* dst, int cap, int* w, int* h);
 
 #endif

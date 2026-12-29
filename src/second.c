@@ -55,12 +55,12 @@ static bool climbBlackTop;
 
 SecondState sec = { .mapW = GBA_W, .mapH = GBA_H, .mapShownIdx = -1, .fadeLevel = 256, .tgWait = -1 };
 
-/* GEN-7: a state GBA DS saved for this game while the second screen showed
+/* GEN-7: a state ManandEmu saved for this game while the second screen showed
  * the logo (its block, without a picture) leaves the picture from before the
  * load up only until the first capture after it answers; if that brings
  * none, or the game can't be captured there at all, the logo: never a
  * picture from another moment (a party on the file menu, a soldier from
- * another battle). A state without GBA DS's block (another emulator's, one
+ * another battle). A state without ManandEmu's block (another emulator's, one
  * from before GEN-7, the tests' fixtures) or another release's loads as
  * before: the tests load fixtures to stand in for play going on.
  * loadStaleAsked: that capture has been asked for. */
@@ -1347,7 +1347,7 @@ void second_loop_start(void) {
 /* ---- The trace (tests, discussion #75): with second_trace_begin(dir), every
  * call the host makes into the module is written to dir/trace.txt in order,
  * with the files a replay needs beside it (the settings at each open, the
- * game's state and GBA DS's block at each load), and second_trace_shot(name)
+ * game's state and ManandEmu's block at each load), and second_trace_shot(name)
  * writes what the second screen shows then (name.second: kind, dim, w, h and
  * the picture's RGBA bytes) and the game's picture (name.game: w, h, pixels),
  * both as of the last second_step. tools/second_driver.c replays a trace with

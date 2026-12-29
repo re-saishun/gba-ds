@@ -1,4 +1,4 @@
-/* GBA DS: a GBA emulator for dual-screen handhelds that keeps the game's own
+/* ManandEmu: a GBA emulator for dual-screen handhelds that keeps the game's own
  * map on the second screen.
  *
  *   library.c  game list (the ROM folder is scanned, what it learns about each ROM is cached,
@@ -90,10 +90,10 @@ int main(int argc, char** argv) {
 #endif
 	for (int i = 1; i < argc; ++i) {
 		if (!strcmp(argv[i], "--version")) {
-			printf("GBA DS %s\n", GBADS_VERSION);
+			printf("ManandEmu %s\n", GBADS_VERSION);
 			return 0;
 		}
-		/* --supported ROM: exit 0 if GBA DS has second-screen support for the
+		/* --supported ROM: exit 0 if ManandEmu has second-screen support for the
 		 * game (a profile for its code), 1 if not, 2 if it can't be read
 		 * (BananaOS's banana-play.sh: other games go to RetroArch) */
 		if (!strcmp(argv[i], "--supported") && i + 1 < argc) {
@@ -105,12 +105,12 @@ int main(int argc, char** argv) {
 		}
 	}
 #ifdef __ANDROID__
-	/* GBA DS's folder where the player chose it (Settings > Folders), its
+	/* ManandEmu's folder where the player chose it (Settings > Folders), its
 	 * files moved there first if it's new: before the log, which goes in it */
 	android_data_setup();
 	android_init_log();
 #endif
-	fprintf(stderr, "GBA DS %s\n", GBADS_VERSION);
+	fprintf(stderr, "ManandEmu %s\n", GBADS_VERSION);
 	trace_thread("gbads-game"); /* (SDL's main thread: the game loop) */
 	trace("main: native code started (the process is %.0f ms old)", trace_ms());
 	trace_start();
@@ -151,7 +151,7 @@ int main(int argc, char** argv) {
 			config_load_file(&cfg, path);
 		}
 #if !defined(__ANDROID__) && !defined(__wasi__)
-		/* data-folder.cfg: data_dir, where GBA DS keeps its own files (in a
+		/* data-folder.cfg: data_dir, where ManandEmu keeps its own files (in a
 		 * file of its own, which neither the zip nor an update has) */
 		snprintf(path, sizeof(path), "%s/data-folder.cfg", exeDir);
 		config_load_file(&cfg, path);
@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
 		config_usage(argv[0]);
 		return 1;
 	}
-	/* GBA DS's data folder (states/, cheats/, overlays/, logos/...): the
+	/* ManandEmu's data folder (states/, cheats/, overlays/, logos/...): the
 	 * app's folder, or data_dir, moved there when that changes (paths.c) */
 	char dataDir[480];
 	snprintf(dataDir, sizeof(dataDir), "%s", exeDir);
@@ -174,7 +174,7 @@ int main(int argc, char** argv) {
 	if (!cfg.assetDir[0]) snprintf(cfg.assetDir, sizeof(cfg.assetDir), "%s", dataDir);
 	if (!cfg.patchDir[0]) snprintf(cfg.patchDir, sizeof(cfg.patchDir), "%s/patches", cfg.assetDir); /* GEN-9 */
 	if (!cfg.stateDir[0]) snprintf(cfg.stateDir, sizeof(cfg.stateDir), "%s/states", dataDir);
-	/* a first install: no states folder yet, or an empty one (every run of GBA DS leaves its caches and
+	/* a first install: no states folder yet, or an empty one (every run of ManandEmu leaves its caches and
 	 * settings there); the language question is asked, once (issue #92) */
 	bool firstInstall = true;
 	{
@@ -223,7 +223,7 @@ int main(int argc, char** argv) {
 	}
 
 #ifndef __ANDROID__
-	/* keep EmulationStation's entry for GBA DS current, if it's switched on */
+	/* keep EmulationStation's entry for ManandEmu current, if it's switched on */
 	es_integration_refresh(&cfg);
 	banana_integration_refresh();
 #else
@@ -282,6 +282,19 @@ int main(int argc, char** argv) {
 		char rom[1024];
 		while (!uiQuit && (trace_phase("library"), library_run(&cfg, rom, sizeof(rom)))) {
 			fprintf(stderr, "starting %s\n", rom);
+#ifdef __ANDROID__
+			/* ManandEmu core routing: DS games go to the melonDS core in
+			 * the same app; everything else is the GBA core below. */
+			{
+				const char* dot = strrchr(rom, '.');
+				if (dot && (!strcasecmp(dot, ".nds") || !strcasecmp(dot, ".dsi") || !strcasecmp(dot, ".ids"))) {
+					android_touch_overlay(false, cfg.touchOverlay);
+					if (!android_run_nds(rom)) fprintf(stderr, "nds: player did not start for %s\n", rom);
+					continue;
+				}
+			}
+			android_touch_overlay(true, cfg.touchOverlay);
+#endif
 			trace("main: starting %s", rom);
 			trace_phase("game-prepare");
 			double tPrep = trace_ms();
@@ -289,6 +302,9 @@ int main(int argc, char** argv) {
 			trace_since("main: game prepared (first-time checksum and logo, if any)", tPrep);
 			enum GameExit x;
 			while ((x = game_run(&cfg, rom, true)) == GAME_RELOAD && !uiQuit) fprintf(stderr, "restarting %s\n", rom);
+#ifdef __ANDROID__
+			android_touch_overlay(false, cfg.touchOverlay); /* (back to the frontend: no touch buttons) */
+#endif
 			if (x == GAME_QUIT_APP) break;
 			trace("main: back to the game list");
 		}

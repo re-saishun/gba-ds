@@ -16,7 +16,7 @@ static const SDL_Color C_TEXT = { 236, 236, 244, 255 };
 static const SDL_Color C_DIM = { 140, 140, 172, 255 };
 static const SDL_Color C_GOLD = { 232, 200, 120, 255 };
 
-/* What GBA DS asks for, in order. stick: an analog stick direction (only
+/* What ManandEmu asks for, in order. stick: an analog stick direction (only
  * an axis will do); otherwise a button, a hat direction or half an axis. */
 typedef struct {
 	const char* key; /* SDL's name for it in a mapping */
@@ -40,7 +40,7 @@ static const Step steps[] = {
 	{ "righttrigger", "R2", N_("the second right shoulder button"), false },
 	{ "back", "Select", "", false },
 	{ "start", "Start", "", false },
-	{ "guide", N_("Home"), N_("the button that opens GBA DS's menu (Home, Menu or Function)"), false },
+	{ "guide", N_("Home"), N_("the button that opens ManandEmu's menu (Home, Menu or Function)"), false },
 	{ "leftstick", "L3", N_("press the left stick in"), false },
 	{ "rightstick", "R3", N_("press the right stick in"), false },
 	{ "lefty", N_("Left stick: up"), N_("push the left stick up"), true },
@@ -442,7 +442,7 @@ void mapper_run(const Config* cfg) {
 					time_t t = time(NULL);
 					char date[16];
 					strftime(date, sizeof(date), "%Y-%m-%d", localtime(&t));
-					snprintf(comment, sizeof(comment), "Keys on %s; GBA DS %s button mapper, %s", device, GBADS_VERSION, date);
+					snprintf(comment, sizeof(comment), "Keys on %s; ManandEmu %s button mapper, %s", device, GBADS_VERSION, date);
 					ui_key_file(path, sizeof(path));
 					v.saved = save_keys(path, comment, bind, N_STEPS);
 					ui_load_keys();
@@ -452,10 +452,10 @@ void mapper_run(const Config* cfg) {
 					}
 					if (v.saved) {
 						snprintf(v.doneText, sizeof(v.doneText),
-						         trn("%d key set, kept in keys.txt beside GBA DS's save states. "
-						             "It's in gba-ds.log too: send it in to have it built into GBA DS for this device.",
-						             "%d keys set, kept in keys.txt beside GBA DS's save states. "
-						             "They're in gba-ds.log too: send them in to have them built into GBA DS for this device.", n),
+						         trn("%d key set, kept in keys.txt beside ManandEmu's save states. "
+						             "It's in gba-ds.log too: send it in to have it built into ManandEmu for this device.",
+						             "%d keys set, kept in keys.txt beside ManandEmu's save states. "
+						             "They're in gba-ds.log too: send them in to have them built into ManandEmu for this device.", n),
 						         n);
 					} else {
 						snprintf(v.doneText, sizeof(v.doneText), tr("Set for now, but %s couldn't be written."), path);
@@ -485,7 +485,7 @@ void mapper_run(const Config* cfg) {
 				time_t t = time(NULL);
 				char date[16];
 				strftime(date, sizeof(date), "%Y-%m-%d", localtime(&t));
-				snprintf(comment, sizeof(comment), "%s on %s; GBA DS %s button mapper, %s", name, device, GBADS_VERSION, date);
+				snprintf(comment, sizeof(comment), "%s on %s; ManandEmu %s button mapper, %s", name, device, GBADS_VERSION, date);
 				ui_mapping_file(path, sizeof(path));
 				if (SDL_GameControllerAddMapping(line) < 0) fprintf(stderr, "button mapper: SDL refused the mapping: %s\n", SDL_GetError());
 				ui_mapped_by_user(guid);
@@ -494,8 +494,8 @@ void mapper_run(const Config* cfg) {
 				fprintf(stderr, "button mapping (%s):\n%s\n", comment, line);
 				if (v.saved) {
 					snprintf(v.doneText, sizeof(v.doneText),
-					         tr("%d of %d set for %s, kept in controllers.txt beside GBA DS's save states. "
-					         "The line for it is in gba-ds.log too: send it in to have it built into GBA DS for this device."),
+					         tr("%d of %d set for %s, kept in controllers.txt beside ManandEmu's save states. "
+					         "The line for it is in gba-ds.log too: send it in to have it built into ManandEmu for this device."),
 					         n, N_STEPS, name);
 				} else {
 					snprintf(v.doneText, sizeof(v.doneText), tr("Set for now, but %s couldn't be written."), path);

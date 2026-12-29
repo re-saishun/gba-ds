@@ -849,7 +849,7 @@ static Emu* rewindOwner;
  * ROM's size are open bus in mGBA (the size is checked first), and the 0xFF up
  * to the power of two keeps what code fetched there sees; only a write beyond
  * that, growing the ROM, would read zeros between where mGBA had 0xFF (nothing
- * in GBA DS writes there). Linux and Android only (mGBA's anonymous maps are
+ * in ManandEmu writes there). Linux and Android only (mGBA's anonymous maps are
  * mmap there; elsewhere they're calloc, which this would not match). */
 #if defined(__linux__) && !defined(__wasi__) && !defined(__SANITIZE_ADDRESS__)
 #include <sys/mman.h>
@@ -1098,14 +1098,14 @@ size_t emu_rewind_count(void) {
 
 /* ---------------------------------------------------------------- state files
  *
- * GBA DS's state files are mGBA's own: the state, then mGBA's extra data
- * (the battery save, the clock, when it was saved, and GBA DS's second
+ * ManandEmu's state files are mGBA's own: the state, then mGBA's extra data
+ * (the battery save, the clock, when it was saved, and ManandEmu's second
  * screen, EXTDATA_GBADS below).
  *
  * RetroArch's (and BananaFront's: the same files) wrap a core's state
  * (issue #39): "RASTATE" and version 1, then blocks (a 4-character tag, a
  * u32 size, the data, zeros to a multiple of 8) up to "END ": MEM the
- * core's own bytes (for its mGBA core, the same as GBA DS's states:
+ * core's own bytes (for its mGBA core, the same as ManandEmu's states:
  * checked byte for byte), ACHV RetroAchievements progress, RPLY a replay.
  * Usually compressed (savestate_file_compression, on by default):
  * "#RZIPv" 1 "#", u32 chunk size, u64 size, then each chunk as a u32 size
@@ -1206,7 +1206,7 @@ static uint8_t* state_file_read(const char* path, size_t* n, StateFileKind* kind
 			got += made, at += 4 + zn;
 		}
 		free(b);
-		if (!out) return NULL; /* (damaged, or an RZIP version GBA DS doesn't know) */
+		if (!out) return NULL; /* (damaged, or an RZIP version ManandEmu doesn't know) */
 		b = out;
 		bn = got;
 		wrapped = true;
@@ -1295,7 +1295,7 @@ static uint8_t* state_save_mem(Emu* e, const void* extra, size_t extraN, bool me
 	if (!vf) return NULL;
 	bool ok = mCoreSaveStateNamed(e->core, vf, SAVESTATE_SAVEDATA | SAVESTATE_RTC | (metadata ? SAVESTATE_METADATA : 0));
 	if (ok && extra) {
-		/* GBA DS's own data, put in with mGBA's (other emulators skip it) */
+		/* ManandEmu's own data, put in with mGBA's (other emulators skip it) */
 		struct mStateExtdata ext;
 		mStateExtdataInit(&ext);
 		mCoreExtractExtdata(e->core, vf, &ext);
@@ -1307,7 +1307,7 @@ static uint8_t* state_save_mem(Emu* e, const void* extra, size_t extraN, bool me
 			size_t sz = e->core->stateSize(e->core);
 			vf->truncate(vf, sz);
 			vf->seek(vf, sz, SEEK_SET);
-			if (!mStateExtdataSerialize(&ext, vf)) fprintf(stderr, "save state: GBA DS's own data not kept with it\n");
+			if (!mStateExtdataSerialize(&ext, vf)) fprintf(stderr, "save state: ManandEmu's own data not kept with it\n");
 		}
 		mStateExtdataDeinit(&ext);
 	}
@@ -1334,7 +1334,7 @@ uint8_t* emu_state_save_mem_no_metadata(Emu* e, const void* extra, size_t extraN
 /* What mCoreSaveStateNamed puts in (mGBA src/core/serialize.c): the state,
  * a 16-byte header for each extra data tag (and one to end them), the
  * battery save, the clock, when it was made and what made it (at most 256
- * bytes); then GBA DS's own item. (Nothing of the renderer's: mGBA's
+ * bytes); then ManandEmu's own item. (Nothing of the renderer's: mGBA's
  * software renderer keeps none; nor a link cable's: there is none.) */
 size_t emu_state_max_size(Emu* e, size_t extraMax) {
 	void* sram = NULL;
@@ -1419,7 +1419,7 @@ StateFileKind emu_state_file_kind(Emu* e, const char* path, bool* fromGbads) {
 /* mGBA's own rule (GBADeserialize, src/gba/serialize.c): a different BIOS checksum is
  * only a warning, unless one side is the official BIOS and the saved program counter
  * is inside the BIOS (from 0x20: past the reset vector): then the state is refused.
- * (GBA DS's own states are made with mGBA's built-in BIOS, so those from RetroArch's
+ * (ManandEmu's own states are made with mGBA's built-in BIOS, so those from RetroArch's
  * core with a BIOS file are the ones that meet this.) */
 BiosRefusal emu_state_file_bios_refusal(Emu* e, const char* path) {
 	size_t n;
@@ -3212,7 +3212,7 @@ int emu_cheats_add(Emu* e, const char* name, const char* const* codes, int n, in
 
 /* ------------------------------------------------------------ widescreen (docs/WIDESCREEN.md)
  *
- * A GBA DS widescreen patch (docs/WIDESCREEN.md) puts a 32-byte marker in the
+ * A ManandEmu widescreen patch (docs/WIDESCREEN.md) puts a 32-byte marker in the
  * ROM: "GBADS-WIDESCREEN", a version, the aspect ratio's two numbers and the
  * picture's size (284 x 160 for 16:9, 256 x 160 for 16:10, 240 x 180 for 4:3).
  * The game's own picture stays mGBA's 240 x 160; the margins around it come

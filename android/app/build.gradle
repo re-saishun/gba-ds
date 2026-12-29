@@ -33,11 +33,11 @@ android {
     }
 
     defaultConfig {
-        applicationId "io.github.kyannon.gbads"
+        applicationId "id.manandemu.app"
         minSdk 26
         targetSdk 34
-        versionCode runNumber
-        versionName appVersion
+        versionCode 3
+        versionName "0.3.0"
         ndk {
             abiFilters(*abis)
         }
@@ -84,6 +84,7 @@ android {
         main {
             // SDL's Java side (SDLActivity...) straight from the SDL source, so it always matches libSDL2.so
             java.srcDirs += "${sdlDir}/android-project/app/src/main/java"
+            jniLibs.srcDirs = ["src/main/jniLibs"]
         }
     }
 

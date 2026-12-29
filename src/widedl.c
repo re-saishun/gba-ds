@@ -1,4 +1,4 @@
-/* GBA DS's widescreen patches, offered for download: widedl.h. */
+/* ManandEmu's widescreen patches, offered for download: widedl.h. */
 #include "widedl.h"
 
 #include <stdio.h>
@@ -129,7 +129,7 @@ static bool load(const char* path) {
 	text[got] = 0;
 	WideEntry* tmp = calloc(WIDE_MAX, sizeof(WideEntry));
 	int n = tmp ? parse(text, tmp, WIDE_MAX) : 0;
-	bool ok = tmp && strstr(text, "# GBA DS widescreen patches") == text;
+	bool ok = tmp && strstr(text, "# ManandEmu widescreen patches") == text;
 	if (ok) {
 		pthread_mutex_lock(&lock);
 		memcpy(list, tmp, sizeof(WideEntry) * (size_t) n);
@@ -203,7 +203,7 @@ bool widedl_fetch(const WideEntry* e, const char* dir, char* err, size_t errSize
 	char hex[65] = "";
 	if (!sha256_file_hex(tmp, hex) || strcasecmp(hex, e->sha256)) {
 		unlink(tmp);
-		snprintf(err, errSize, "The download didn't match GBA DS's list: try again later");
+		snprintf(err, errSize, "The download didn't match ManandEmu's list: try again later");
 		fprintf(stderr, "widescreen: %s: SHA-256 %s, the list says %s\n", url, hex, e->sha256);
 		return false;
 	}

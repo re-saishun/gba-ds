@@ -1,4 +1,4 @@
-/* GBA DS as a libretro core (discussion #75): the game and its second screen
+/* ManandEmu as a libretro core (discussion #75): the game and its second screen
  * in one frame, the two screens stacked, each 480 x 320. The second screen is
  * the module's (second.c, hud.c): this file makes its calls in the app's
  * order, as docs/LIBRETRO.md gives them and tools/second_driver.c makes them,
@@ -227,7 +227,7 @@ static void core_logo_start(void) {
 	logoGen = logo_generation();
 	if (!cfg.stateDir[0] || (size_t) snprintf(dir, sizeof(dir), "%s/logos", cfg.stateDir) >= sizeof(dir)) return;
 	if (make_dir(dir) && errno != EEXIST) {
-		core_log(RETRO_LOG_WARN, "GBA DS: can't make %s\n", dir);
+		core_log(RETRO_LOG_WARN, "ManandEmu: can't make %s\n", dir);
 		return;
 	}
 	logo_cache_path(cfg.stateDir, emu.gameCode, emu.romCrc, emu.fileCrc, logoPng, sizeof(logoPng));
@@ -262,7 +262,7 @@ static void core_put(uint32_t* half, size_t pitchPx, const uint32_t* px, int w, 
 	static bool toldBig;
 	uint32_t row[CORE_W];
 	if (px && w > 0 && h > 0 && (k < 1 || k * w > CORE_W || k * h > CORE_HALF)) {
-		if (!toldBig) toldBig = true, core_log(RETRO_LOG_WARN, "GBA DS: a %dx%d picture at %d to 1 is bigger than its half: not drawn\n", w, h, k);
+		if (!toldBig) toldBig = true, core_log(RETRO_LOG_WARN, "ManandEmu: a %dx%d picture at %d to 1 is bigger than its half: not drawn\n", w, h, k);
 		px = NULL;
 	}
 	if (!px || w <= 0 || h <= 0) px = NULL, w = h = 0;
@@ -431,7 +431,7 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
 void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
-	info->library_name = "GBA DS";
+	info->library_name = "ManandEmu";
 	info->library_version = GBADS_VERSION;
 	info->valid_extensions = "gba|gb|gbc|sgb|dmg|cgb|zip|7z";
 	info->need_fullpath = true; /* (the module opens the game's copies from its path) */
@@ -502,7 +502,7 @@ static const void* core_block(void** own, size_t* n) {
 	*own = loadPending ? NULL : second_state_save(n);
 	const void* block = loadPending ? loadBlock : *own;
 	if (block && *n > second_state_max_size()) {
-		if (sec.debug) core_log(RETRO_LOG_WARN, "GBA DS: a %zu-byte second-screen block, more than a state has room for: left out\n", *n);
+		if (sec.debug) core_log(RETRO_LOG_WARN, "ManandEmu: a %zu-byte second-screen block, more than a state has room for: left out\n", *n);
 		block = NULL;
 	}
 	if (!block) *n = 0;
@@ -515,8 +515,8 @@ static const void* core_block(void** own, size_t* n) {
 static bool core_state_out(uint8_t* data, size_t len, size_t at, const uint8_t* st, size_t size) {
 	bool fits = st && at + size <= len;
 	if (fits) memcpy(data + at, st, size), memset(data + at + size, 0, len - at - size);
-	else if (st) core_log(RETRO_LOG_ERROR, "GBA DS: a %zu-byte state doesn't fit in %zu bytes\n", at + size, len);
-	else core_log(RETRO_LOG_ERROR, "GBA DS: the state wasn't saved\n");
+	else if (st) core_log(RETRO_LOG_ERROR, "ManandEmu: a %zu-byte state doesn't fit in %zu bytes\n", at + size, len);
+	else core_log(RETRO_LOG_ERROR, "ManandEmu: the state wasn't saved\n");
 	return fits;
 }
 
@@ -575,13 +575,13 @@ static bool core_copy_load(const uint8_t* data, size_t len) {
 	CoreCopyHead h = { { 0 } };
 	if (len >= sizeof(h)) memcpy(&h, data, sizeof(h));
 	if (len < sizeof(h) || memcmp(h.magic, "GDSR", 4) || h.version != 1 || h.blockN > len - sizeof(h) || h.blockN > second_state_max_size()) {
-		core_log(RETRO_LOG_ERROR, "GBA DS: not a state for run-ahead's second instance\n");
+		core_log(RETRO_LOG_ERROR, "ManandEmu: not a state for run-ahead's second instance\n");
 		return false;
 	}
 	const uint8_t* game = data + sizeof(h) + h.blockN;
 	size_t gameN = len - sizeof(h) - h.blockN;
 	if (!emu_state_load_mem_through(&emu, game, gameN)) {
-		core_log(RETRO_LOG_ERROR, "GBA DS: the state didn't load\n");
+		core_log(RETRO_LOG_ERROR, "ManandEmu: the state didn't load\n");
 		return false;
 	}
 	if (copySaved && !copyLatched) return true;
@@ -625,7 +625,7 @@ bool retro_unserialize(const void* data, size_t len) {
 	uint8_t* block = gameOnly ? NULL : emu_state_mem_get_extra(&emu, data, len, &n);
 	if (!(gameOnly ? emu_state_load_mem_through(&emu, data, len) : emu_state_load_mem(&emu, data, len))) {
 		free(block);
-		core_log(RETRO_LOG_ERROR, "GBA DS: the state didn't load\n");
+		core_log(RETRO_LOG_ERROR, "ManandEmu: the state didn't load\n");
 		return false;
 	}
 	if (gameOnly) return true;
@@ -680,13 +680,13 @@ static void core_cheats_apply(void) {
 	int n = 0;
 	emu_cheats_clear(&emu);
 	if (cheatN && !codes) {
-		core_log(RETRO_LOG_ERROR, "GBA DS: no memory for the cheats\n");
+		core_log(RETRO_LOG_ERROR, "ManandEmu: no memory for the cheats\n");
 		return;
 	}
 	for (size_t i = 0; i < cheatN; ++i)
 		if (cheats[i].on && cheats[i].code) codes[n++] = cheats[i].code;
 	int lines = n ? emu_cheats_add(&emu, "RetroArch", codes, n, EMU_CHEAT_DETECT) : 0;
-	core_log(RETRO_LOG_INFO, "GBA DS: cheats: %d code lines (%d on)\n", lines, n);
+	core_log(RETRO_LOG_INFO, "ManandEmu: cheats: %d code lines (%d on)\n", lines, n);
 	free(codes);
 }
 
@@ -700,7 +700,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {
 	if (n > cheatN) {
 		CoreCheat* c = realloc(cheats, n * sizeof(*c));
 		if (!c) {
-			core_log(RETRO_LOG_ERROR, "GBA DS: no memory for cheat %u\n", index);
+			core_log(RETRO_LOG_ERROR, "ManandEmu: no memory for cheat %u\n", index);
 			return;
 		}
 		memset(c + cheatN, 0, (n - cheatN) * sizeof(*c));
@@ -720,7 +720,7 @@ static void core_state_dir(void) {
 	    (!envCb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &base) || !base || !base[0]))
 		return;
 	if ((size_t) snprintf(stateDir, sizeof(stateDir), "%s/gba-ds", base) >= sizeof(stateDir)) stateDir[0] = 0;
-	else if (make_dir(stateDir) && errno != EEXIST) core_log(RETRO_LOG_WARN, "GBA DS: can't make %s\n", stateDir);
+	else if (make_dir(stateDir) && errno != EEXIST) core_log(RETRO_LOG_WARN, "ManandEmu: can't make %s\n", stateDir);
 }
 
 /* the module's settings (docs/LIBRETRO.md, Settings): the test hook's, else
@@ -765,7 +765,7 @@ static void core_options(bool atLoad) {
 static void core_attach_save(void) {
 	if (saveGiven) return;
 	saveGiven = true;
-	if (!emu_save_memory(&emu, saveRam, sizeof(saveRam))) core_log(RETRO_LOG_ERROR, "GBA DS: the game didn't take its battery save\n");
+	if (!emu_save_memory(&emu, saveRam, sizeof(saveRam))) core_log(RETRO_LOG_ERROR, "ManandEmu: the game didn't take its battery save\n");
 }
 
 static void core_input_descriptors(void) {
@@ -780,7 +780,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
 	if (!game || !game->path) return false;
 	if (!envCb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt)) {
-		core_log(RETRO_LOG_ERROR, "GBA DS: the frontend can't take XRGB8888 frames\n");
+		core_log(RETRO_LOG_ERROR, "ManandEmu: the frontend can't take XRGB8888 frames\n");
 		return false;
 	}
 	core_state_dir();
@@ -788,7 +788,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	core_options(true);
 	profile_set_rom(NULL, 0);
 	if (!(romPath = strdup(game->path)) || !emu_open(&emu, romPath, NULL, true)) {
-		core_log(RETRO_LOG_ERROR, "GBA DS: can't open %s\n", game->path);
+		core_log(RETRO_LOG_ERROR, "ManandEmu: can't open %s\n", game->path);
 		free(romPath), romPath = NULL;
 		return false;
 	}
@@ -799,7 +799,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	sec.hooks = (SecondHooks) { core_present, core_present_gba, core_logo_load, core_logo_free };
 	hud.hooks = (HudHooks) { core_present_hud, core_present_combat, core_has_combat, core_save_bmp };
 	if (testTrace && !second_trace_begin(testTrace)) {
-		core_log(RETRO_LOG_ERROR, "GBA DS: can't trace into %s\n", testTrace);
+		core_log(RETRO_LOG_ERROR, "ManandEmu: can't trace into %s\n", testTrace);
 		emu_close(&emu);
 		free(romPath), romPath = NULL;
 		return false;

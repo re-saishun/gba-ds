@@ -5434,7 +5434,7 @@ static const Gs2Addr gs2Addr[] = {
 /* Sprites left out of the pictures: the walking Status's scroll arrows (the
  * party row's right edge, up 264, down 268, bobbing) and the hand (GS2-1),
  * the battle Status's hand (tile 20, by the name) */
-static const SpriteRule gs2Walk[2] = { { 80, -16, 120, 40, 264, 271, -1 }, gsHandWalk };
+static const SpriteRule gs2Walk[2] = { { 80, -16, 120, 40, 264, 271, -1 }, { -16, -16, 104, 40, 0, 1023, -1, 0, 0, GS_HAND_SHAPE } };
 static const SpriteRule gs2Hand = { 0, -16, 100, 40, 20, 23, -1 };
 /* The windows' corner pixels, see-through in the game (the map or battle
  * behind shows there), black (GS2-1, GS2-7): the walking Status's three
@@ -11495,7 +11495,7 @@ static const char* ff6_pages(Emu* s, const void* state, uint32_t* const* out, in
 
 /* ---------------------------------------------------------------- Baldur's Gate: Dark Alliance
  *
- * docs/games/baldurs-gate-dark-alliance.md. The game has no map: GBA DS
+ * docs/games/baldurs-gate-dark-alliance.md. The game has no map: ManandEmu
  * makes one of each area (BGD-10, an exception), shown by bgd_live_view
  * at a quarter of its size around the hero, a red X where he is (BGD-11); the logo on the
  * title (BGD-5) and at GAME OVER (BGD-9). (Until Nov 13, 2026 START's
@@ -11941,7 +11941,7 @@ static const uint32_t* bgd_live_view(Emu* live, const char* rom) {
 /* ---------------------------------------------------------- Spyro: Season of Ice
  *
  * docs/games/spyro-season-of-ice.md. In the world (a Fairy Home, a level),
- * the place's map: the game has none in the USA and Europe, so GBA DS makes
+ * the place's map: the game has none in the USA and Europe, so ManandEmu makes
  * one of each place (SOI-7, an exception, as Baldur's Gate's BGD-10), shown
  * by soi_live_view at a quarter of its size around Spyro, the lives
  * counter's head where he is (SOI-8); Japan's SELECT opens a map of its own, taken as the game
@@ -13421,7 +13421,7 @@ static const LogoFor pkLogos[] = {
  *
  * docs/games/spyro-2-season-of-flame.md, docs/games/spyro-attack-of-the-rhynocs.md.
  * Both games are Digital Eclipse's isometric engine. In the world, the
- * area's map: the games have none, so GBA DS makes one of each area (S2-6,
+ * area's map: the games have none, so ManandEmu makes one of each area (S2-6,
  * AR-6: an exception, as Season of Ice's SOI-7 and Baldur's Gate's BGD-10),
  * shown by iso_view at a quarter of its size around Spyro, a marker from
  * the pause screen's HUD where he is (his head, S2-7; the breath selected's
@@ -18600,7 +18600,7 @@ static const MapProfile profiles[] = {
 		.tolerance = 8,
 	},
 #endif
-	/* Not a game's profile: GBA DS's own Game Boy Color test ROM (tools/make_gb_test_rom.py,
+	/* Not a game's profile: ManandEmu's own Game Boy Color test ROM (tools/make_gb_test_rom.py,
 	 * gbads-test-map.gbc), whose SELECT brings up a "map screen" with a flag in work RAM bank 2:
 	 * the Game Boy profile machinery's test (GB-15, GB-16: tests/regress/game-boy.json). Its code
 	 * and id from tools/gb_code.py; its map the whole GBA frame, the Game Boy picture in the middle
@@ -18608,20 +18608,20 @@ static const MapProfile profiles[] = {
 	{
 		.codes = { "cnkv" },
 		.gbId = { 0x133e331f },
-		.title = "GBA DS test: Game Boy map screen",
+		.title = "ManandEmu test: Game Boy map screen",
 		.open = { { K_SELECT, 4 } },
 		.settleMax = 90, .openWithin = 30, .stableFrames = 3, .maxDiff = 0,
 		.crop_x = 0, .crop_y = 0, .crop_w = 240, .crop_h = 160,
 		.mem = { { GB_BANK(2, 0xD000), 0xFF, 0x5A, 1 }, { 0xC000, 0xFF, 0x01, 1 } },
 	},
-	/* Not a game's profile: GBA DS's own Game Boy test ROM with two rooms (tools/make_gb_test_rom.py,
+	/* Not a game's profile: ManandEmu's own Game Boy test ROM with two rooms (tools/make_gb_test_rom.py,
 	 * gbads-test-rooms.gb), each drawn into the tile map only when it goes there, as Pokemon Pinball's
 	 * table halves are; SELECT goes to the other. GB-18's test: the room it isn't in from a copy, room 0
 	 * on the top screen (tests/regress/game-boy.json). */
 	{
 		.codes = { "glba" },
 		.gbId = { 0x0c0d2526 },
-		.title = "GBA DS test: Game Boy rooms",
+		.title = "ManandEmu test: Game Boy rooms",
 		.logoOnly = true,
 		.gbTwin = {
 			.on = { { 0xC100, 0xFE, 0x00, 1 } },      /* (the room: 0 or 1, always) */

@@ -106,10 +106,10 @@ static bool app_dir(char* out, size_t n) {
 
 static const char* const SCRIPT_TEXT =
 	"#!/bin/bash\n"
-	"# Written by GBA DS (game list > Settings > GBA DS in EmulationStation) and\n"
+	"# Written by ManandEmu (game list > Settings > ManandEmu in EmulationStation) and\n"
 	"# removed when that's switched off. EmulationStation runs this for GBA games\n"
-	"# instead of " RUNEMU " (see " CFG_NAME " next to it). With GBA DS picked\n"
-	"# as the emulator, the game starts in GBA DS, which runemu.sh runs as a Port\n"
+	"# instead of " RUNEMU " (see " CFG_NAME " next to it). With ManandEmu picked\n"
+	"# as the emulator, the game starts in ManandEmu, which runemu.sh runs as a Port\n"
 	"# (so ROCKNIX's settings for Ports apply); anything else goes to runemu.sh\n"
 	"# unchanged.\n"
 	"GBADS_DIR='%s'\n"
@@ -128,7 +128,7 @@ static const char* const SCRIPT_TEXT =
 	"\t\tdone\n"
 	"\t\texec " RUNEMU " \"$GBADS_DIR/es-play.sh\" \"${args[@]}\"\n"
 	"\tfi\n"
-	"\t# GBA DS isn't there any more: play the game in mGBA instead\n"
+	"\t# ManandEmu isn't there any more: play the game in mGBA instead\n"
 	"\tfor a in \"$@\"; do\n"
 	"\t\tcase \"$a\" in\n"
 	"\t\t--emulator=*) args+=(--emulator=retroarch) ;;\n"
@@ -168,7 +168,7 @@ bool es_present(const Config* cfg) {
 static bool install(const Config* cfg, char* msg, size_t msgSize) {
 	char dir[600];
 	if (!app_dir(dir, sizeof(dir))) {
-		snprintf(msg, msgSize, tr("Can't find the GBA DS folder."));
+		snprintf(msg, msgSize, tr("Can't find the ManandEmu folder."));
 		return false;
 	}
 	char src[700];
@@ -208,7 +208,7 @@ static bool install(const Config* cfg, char* msg, size_t msgSize) {
 	}
 	int n = snprintf(out, cap,
 	                 "<?xml version=\"1.0\"?>\n"
-	                 "<!-- Written by GBA DS (game list > Settings > GBA DS in EmulationStation), from\n"
+	                 "<!-- Written by ManandEmu (game list > Settings > ManandEmu in EmulationStation), from\n"
 	                 "     %s. EmulationStation merges it into its GBA system: the emulator list\n"
 	                 "     gains \"" EMU_NAME "\" and games start through " SCRIPT_NAME ". Delete this file\n"
 	                 "     (or switch the setting off) to undo. -->\n"
@@ -328,7 +328,7 @@ static bool gba_run_line(const char* t, const char** start, const char** end) {
 static bool banana_on(char* msg, size_t msgSize) {
 	char dir[600];
 	if (!app_dir(dir, sizeof(dir))) {
-		snprintf(msg, msgSize, tr("Couldn't find GBA DS's folder."));
+		snprintf(msg, msgSize, tr("Couldn't find ManandEmu's folder."));
 		return false;
 	}
 	bool copy = access(BANANA_USER, F_OK) != 0;
@@ -339,8 +339,8 @@ static bool banana_on(char* msg, size_t msgSize) {
 		snprintf(msg, msgSize, tr("BananaOS's systems list has no Game Boy Advance entry."));
 		return false;
 	}
-	/* the original run line, kept as a comment, then GBA DS's: its script
-	 * while it's there, else the original (GBA DS removed without
+	/* the original run line, kept as a comment, then ManandEmu's: its script
+	 * while it's there, else the original (ManandEmu removed without
 	 * switching this off: the list's games still start, in its emulator).
 	 * banana-ui runs the line through a shell, %ROM% quoted. */
 	const char* v = strchr(a, '=');
@@ -351,7 +351,7 @@ static bool banana_on(char* msg, size_t msgSize) {
 	/* (the fallback: the original with every launcher's "run-" written run''-:
 	 * the same command to the shell, but banana-ui gives a line that names
 	 * run-retroarch (run-ps1, run-bananafront, run-pico8) one panel, keeping
-	 * the other for its own: GBA DS needs both) */
+	 * the other for its own: ManandEmu needs both) */
 	char* fallback = malloc(vlen * 3 + 1);
 	size_t fl = 0;
 	for (size_t i = 0; i < vlen; ++i) {
@@ -365,7 +365,7 @@ static bool banana_on(char* msg, size_t msgSize) {
 	size_t n = strlen(t) + vlen + fl + 2 * strlen(dir) + 512;
 	char* out = malloc(n);
 	snprintf(out, n, "%s%.*s" BANANA_MARK "%.*s\nrun = if [ -f '%s/banana-play.sh' ]; then bash '%s/banana-play.sh' %%ROM%%; else %s; fi\n%s",
-	         copy ? BANANA_HEADER " (game list > Settings: GBA DS in BananaOS's GBA list).\n"
+	         copy ? BANANA_HEADER " (game list > Settings: ManandEmu in BananaOS's GBA list).\n"
 	                "# Switching that off puts the Game Boy Advance line back, and deletes this copy\n"
 	                "# if nothing else in it was changed.\n" : "",
 	         (int) (a - t), t, (int) vlen, v, dir, dir, fallback, b);
@@ -377,7 +377,7 @@ static bool banana_on(char* msg, size_t msgSize) {
 		snprintf(msg, msgSize, tr("Couldn't write %s."), BANANA_USER);
 		return false;
 	}
-	fprintf(stderr, "banana: GBA DS set for the Game Boy Advance list in %s\n", BANANA_USER);
+	fprintf(stderr, "banana: ManandEmu set for the Game Boy Advance list in %s\n", BANANA_USER);
 	snprintf(msg, msgSize, tr("On. Restart BananaOS (Settings > System) for its menu to use it."));
 	return true;
 }
@@ -397,7 +397,7 @@ static bool banana_off(char* msg, size_t msgSize) {
 	char* out = malloc(n);
 	snprintf(out, n, "%.*srun = %.*s\n%s", (int) (m - t), t, (int) ((mEnd ? mEnd : m + strlen(m)) - (m + strlen(BANANA_MARK))),
 	         m + strlen(BANANA_MARK), next ? next + 1 : "");
-	/* the copy GBA DS made: its header out, and gone if it's the default again */
+	/* the copy ManandEmu made: its header out, and gone if it's the default again */
 	bool ours = strncmp(out, BANANA_HEADER, strlen(BANANA_HEADER)) == 0;
 	char* body = out;
 	if (ours) {
@@ -433,9 +433,9 @@ bool banana_integration_set(bool on, char* msg, size_t msgSize) {
 }
 
 void banana_integration_refresh(void) {
-	/* GBA DS moved since it was switched on: point the line at its new
+	/* ManandEmu moved since it was switched on: point the line at its new
 	 * folder; or the line's from before v1.4.10, with no way back to the
-	 * list's emulator once GBA DS is gone: the line as it's written now */
+	 * list's emulator once ManandEmu is gone: the line as it's written now */
 	if (!banana_present() || !banana_integration_on()) return;
 	char dir[600], want[700];
 	if (!app_dir(dir, sizeof(dir))) return;
@@ -443,7 +443,7 @@ void banana_integration_refresh(void) {
 	char* t = read_file(BANANA_USER);
 	const char *ra, *rb;
 	/* (current: its folder, and no "run-retroarch" in it, which a test build's
-	 * line had: banana-ui gave GBA DS one panel then) */
+	 * line had: banana-ui gave ManandEmu one panel then) */
 	bool current = t && gba_run_line(t, &ra, &rb) && strstr(t, want) && strstr(t, want) < rb &&
 	               !memmem(ra, (size_t) (rb - ra), "run-retroarch", 13);
 	free(t);

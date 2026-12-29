@@ -15,6 +15,7 @@ extern void web_sleep(unsigned ms) __attribute__((import_module("env"), import_n
 #include "chtdl.h"
 #include "mapcap.h"
 #include "hotkeys.h"
+#include "mapper.h"
 #include "paths.h"
 #include "ui.h"
 #include "bezel.h"
@@ -380,10 +381,10 @@ static const char* dump_text(char* buf, size_t n) {
 		if (profile_gb_dump_known(emu.romCrc)) snprintf(buf, n, "CRC32 %08x, a known Game Boy dump", emu.romCrc);
 		else snprintf(buf, n, "CRC32 %08x, not a known Game Boy dump: modified (a hack, translation or patch), trimmed or a bad dump", emu.romCrc);
 	} else switch (profile_dump(emu.gameCode, emu.romCrc, &name)) {
-	case DUMP_TESTED: snprintf(buf, n, "CRC32 %08x, the dump GBA DS is tested on (%s)", emu.romCrc, name); break;
-	case DUMP_OFFICIAL: snprintf(buf, n, "CRC32 %08x, an official dump GBA DS isn't tested on (%s)", emu.romCrc, name); break;
-	case DUMP_MOD_TESTED: snprintf(buf, n, "CRC32 %08x, a mod GBA DS is tested on (%s)", emu.romCrc, name); break;
-	case DUMP_MOD: snprintf(buf, n, "CRC32 %08x, a known mod GBA DS isn't tested on (%s)", emu.romCrc, name); break;
+	case DUMP_TESTED: snprintf(buf, n, "CRC32 %08x, the dump ManandEmu is tested on (%s)", emu.romCrc, name); break;
+	case DUMP_OFFICIAL: snprintf(buf, n, "CRC32 %08x, an official dump ManandEmu isn't tested on (%s)", emu.romCrc, name); break;
+	case DUMP_MOD_TESTED: snprintf(buf, n, "CRC32 %08x, a mod ManandEmu is tested on (%s)", emu.romCrc, name); break;
+	case DUMP_MOD: snprintf(buf, n, "CRC32 %08x, a known mod ManandEmu isn't tested on (%s)", emu.romCrc, name); break;
 	case DUMP_MODIFIED:
 		snprintf(buf, n, "CRC32 %08x, not a known dump of %.4s: modified (a patch or hack), trimmed or a bad dump", emu.romCrc,
 		         emu.gameCode);
@@ -463,11 +464,27 @@ static int game_tex_pitch(void) {
 	if (emu_wide_active()) return emu_wide_w() * 4;
 	return (emu_gb_border(&emu) ? SGB_W : GBA_W) * 4; /* (the picture's rows, in bytes: a window in the frame is GBA_W apart) */
 }
+/* 0.6.5: both screens on one phone display (or Single): the picture
+ * boxes maximize the display (~49% width each in landscape, see
+ * ui.c layout inset) instead of integer scaling leaving big black
+ * margins. Pixel Perfect still applies on a real dual-screen device;
+ * zoom/stretch/edges choices are always honoured. */
+static bool one_display_screens(void) {
+	return nScreens == 2 && screens[0].view == screens[1].view;
+}
+static const char* maximize_scale(const char* scale) {
+	if (!strcmp(scale, "integer") && (cfg->singleScreen || one_display_screens()))
+		return "fit";
+	return scale;
+}
+static const char* second_scale(void) { return maximize_scale(cfg->mapScale); }
 static const char* game_scale(void) {
+	/* ManandEmu Single Screen Mode: centered fit, never stretched */
+	if (cfg->singleScreen) return "fit";
 	/* WS-3: a widescreen patch's picture keeps its shape: Pixel Perfect
 	 * stays, every other scale is Full Width (the picture's own ratio) */
 	if (emu_wide_active()) return !strcmp(cfg->scale, "integer") ? "integer" : "fit";
-	return gb_native() ? cfg->gbScale : cfg->scale;
+	return maximize_scale(gb_native() ? cfg->gbScale : cfg->scale);
 }
 static SDL_Texture* mapTex[2];
 static SDL_Texture* combatTex[2];
@@ -480,7 +497,7 @@ static SDL_Texture* logoCanvasTex[2];
 static SDL_Texture* overlayTex[2][2];
 static int overlayW[2], overlayH[2];
 static char overlayMode[2][32];
-/* GBA DS's own bezel (draw_bezel, bezel.c): [0] top screen, [1] bottom,
+/* ManandEmu's own bezel (draw_bezel, bezel.c): [0] top screen, [1] bottom,
  * made again when anything it's drawn from changes */
 static SDL_Texture* bezelTex[2][2];
 static int bezelW[2], bezelH[2];
@@ -627,8 +644,8 @@ static double traceGameT0; /* trace_ms() when game_run_inner began (the load's m
 enum MenuItem { M_RESUME, M_CHEATS, M_PATCHES, M_ACH, M_SHOT, M_SWAP, M_SCALE, M_LCD, M_OVERLAY, M_FPS, M_SAVE, M_LOAD, M_RESTART, M_LIBRARY, M_EXIT, M_FRAMEBUF, M_LOGO, M_MATCH, M_REWIND, M_AUTOSAVE, M_AUTOLOAD, M_BUG, M_SLOT, M_SHAPES, M_FF, M_COLOR, M_GHOST, M_BUTTONS, M_PIXLOGO, M_PLACE, M_HARDCORE };
 static const char* menuLabels[] = {
 	/* title case: drawn in Futura from the built-in images (tools/make_brand.py) */
-	[M_RESUME] = N_("Resume"), [M_SWAP] = N_("Swap Screens"), [M_SAVE] = N_("Save State"), [M_SCALE] = "", [M_LCD] = "", [M_FPS] = "", [M_FRAMEBUF] = "", [M_OVERLAY] = "", [M_LOGO] = "", [M_MATCH] = "", [M_REWIND] = "", [M_RESTART] = N_("Restart Game"),
-	[M_LOAD] = N_("Load State"), [M_CHEATS] = "Cheats", [M_PATCHES] = "Patches", [M_BUTTONS] = N_("Buttons"), [M_ACH] = "Achievements", [M_HARDCORE] = "", [M_SHOT] = N_("Take Screenshot"), [M_LIBRARY] = N_("Close Game"), [M_EXIT] = N_("Close GBA DS"),
+	[M_RESUME] = N_("Resume"), [M_SWAP] = "Swap Screen", [M_SAVE] = N_("Save State"), [M_SCALE] = "", [M_LCD] = "", [M_FPS] = "", [M_FRAMEBUF] = "", [M_OVERLAY] = "", [M_LOGO] = "", [M_MATCH] = "", [M_REWIND] = "", [M_RESTART] = N_("Restart Game"),
+	[M_LOAD] = N_("Load State"), [M_CHEATS] = "Cheats", [M_PATCHES] = "Patches", [M_BUTTONS] = N_("Buttons"), [M_ACH] = "Achievements", [M_HARDCORE] = "", [M_SHOT] = N_("Take Screenshot"), [M_LIBRARY] = N_("Close Game"), [M_EXIT] = N_("Close ManandEmu"),
 	[M_AUTOSAVE] = "", [M_AUTOLOAD] = "", [M_BUG] = N_("Submit a Bug Report"), [M_SLOT] = "", [M_FF] = "", [M_COLOR] = "", [M_GHOST] = "", [M_PIXLOGO] = "", [M_PLACE] = "",
 };
 static int menuItems[MENU_MAX_ITEMS], nMenuItems;
@@ -639,7 +656,7 @@ static bool half_item(int item) {
 	return item == M_RESUME || item == M_RESTART || item == M_SAVE || item == M_LOAD || item == M_AUTOSAVE || item == M_AUTOLOAD || item == M_REWIND || item == M_FF ||
 	       item == M_COLOR || item == M_GHOST || item == M_ACH || item == M_HARDCORE || item == M_CHEATS || item == M_PATCHES || item == M_SHOT || item == M_BUG;
 }
-/* Close Game and Close GBA DS are double height: two rows tall, side by side
+/* Close Game and Close ManandEmu are double height: two rows tall, side by side
  * when both are there, else the one across the whole row */
 static bool tall_item(int item) {
 	return item == M_LIBRARY || item == M_EXIT;
@@ -670,10 +687,10 @@ static int layout_rows(const int* items, int n, int* row, int* side) {
  * categories as the game list's Settings, each changed for this game (A) or
  * for all games (Y), kept in states/<game>.cfg or states/prefs.cfg. */
 #define N_PAGES 6
-enum { PG_GAME, PG_DISPLAY, PG_SCREENS, PG_CONTROLS, PG_SPEED, PG_MAP };
+enum { PG_GAME, PG_DISPLAY, PG_SCREENS, PG_CONTROLS, PG_SPEED, PG_CORE };
 #define ICON_SYSTEM 100 /* a toolbox: Settings > System (not a page) */
 static int pages[N_PAGES][MENU_MAX_ITEMS], pageLen[N_PAGES], curPage;
-#define ROW_MAX 16 /* settings on a page */
+#define ROW_MAX 40 /* settings on a page (Screens = General+Second+Learning) */
 #define ROW_VIS 8  /* most shown at once: more scroll */
 static const char* rowKeys[N_PAGES][ROW_MAX]; /* a settings page's rows: the settings' keys, or "@name" for a button that opens something */
 static int rowN[N_PAGES];
@@ -711,13 +728,14 @@ static bool key_repeat(int* frames, bool down) {
 	*frames = down ? *frames + 1 : 0;
 	return *frames == 1 || (*frames > 20 && *frames % 4 == 0);
 }
-static const char* pageNames[N_PAGES] = { "Game", N_("Display"), "Screens", "Controls", N_("Speed"), N_("Map")};
-/* Restart Game, Close Game and Close GBA DS ask first: chosen once, the
+static const char* pageNames[N_PAGES] = { "Game", N_("Display"), "Screens", "Controls", N_("Speed and sound"), "Core Settings"};
+/* Restart Game, Close Game and Close ManandEmu ask first: chosen once, the
  * button says "Are You Sure?" (and the note what happens); chosen again,
  * it's done. Another page, another button or closing the menu calls it off. */
 static int armedItem = -1;
 static void rebuild_textures(void);
 static void commit_current(const char* key);
+static void overlays_reload(void); /* ManandEmu screens_apply */
 static bool confirm_item(int item) {
 	return item == M_RESTART || item == M_LIBRARY || item == M_EXIT || item == M_HARDCORE;
 }
@@ -743,7 +761,7 @@ static SDL_Rect ach_area(int scr);
  * widest fits (menu_geom). */
 static const char* const allLabels[] = {
 	N_("Resume"), N_("Restart Game"), N_("Are You Sure?"), N_("Save State"), N_("Load State"), "Cheats", "Patches", "Achievements",
-	N_("Take Screenshot"), N_("Close Game"), N_("Close GBA DS"), N_("Submit a Bug Report"),
+	N_("Take Screenshot"), N_("Close Game"), N_("Close ManandEmu"), N_("Submit a Bug Report"),
 	"\u2039   Slot 0: Sep 30, 12:59 PM   \u203A", /* (the slot row, with its arrows) */
 };
 /* the labels of the half-width buttons, which fit in half the width */
@@ -776,7 +794,7 @@ static MenuGeom menu_geom(int scr) {
 	if (r.w == cw && r.h == ch && n == cn) return cache;
 	MenuGeom g;
 	float px = ui_px(scr);
-	g.margin = px * 4;
+	g.margin = px; /* 0.6.7 full-bleed: minimal edge margin */
 	g.w = r.w - g.margin * 2;
 	/* margin, tab row (h), gap (h * 0.4), n rows (h) with gaps (h * 0.2),
 	 * the note line (h * 0.7), margin */
@@ -913,7 +931,7 @@ static bool cheat_row_pickable(int row) {
 static int cheatPressRow = -1, cheatPressY, cheatPressScroll;
 static bool cheatDragging;
 
-/* GBA DS's own cheats folder, where downloads go (chtdl.h) */
+/* ManandEmu's own cheats folder, where downloads go (chtdl.h) */
 static const char* cheats_dir(void) {
 	static char dir[1100];
 	cheats_own_dir(cfg, dir, sizeof(dir));
@@ -981,8 +999,8 @@ static void cheat_move(int dir) {
 }
 
 /* Android without All files access (GbaDsActivity sets GBADS_FILES_ACCESS=0;
- * a test sets it on the host): GBA DS keeps its files in the app's own folder,
- * so cheat files a player put in "GBA DS/cheats" on the storage aren't seen
+ * a test sets it on the host): ManandEmu keeps its files in the app's own folder,
+ * so cheat files a player put in "ManandEmu/cheats" on the storage aren't seen
  * (issue #168). The Cheats screen says so while it finds none, and where
  * they go meanwhile. */
 static bool files_access_missing(void) {
@@ -995,7 +1013,7 @@ static void files_access_hint(char* out, size_t size) {
 	static const char storage[] = "/storage/emulated/0/";
 	if (!strncmp(dir, storage, sizeof(storage) - 1)) dir += sizeof(storage) - 1;
 	snprintf(out, size,
-	         tr("GBA DS can't see your \"GBA DS\" folder: allow it All files access in Android's settings, or put cheat files in %s"),
+	         tr("ManandEmu can't see your \"ManandEmu\" folder: allow it All files access in Android's settings, or put cheat files in %s"),
 	         dir);
 }
 
@@ -1198,7 +1216,7 @@ typedef struct {
 	bool usable;       /* applies to this ROM on its own */
 	ByteRange* ranges; /* (usable) the bytes it changes */
 	int nRanges;
-	/* a patch GBA DS knows (docs/patches.md): the ROMs it's made for, and
+	/* a patch ManandEmu knows (docs/patches.md): the ROMs it's made for, and
 	 * what to say when it goes on one of them (an optional patch: on
 	 * another patch's result, found when they're tried together) */
 	const KnownPatch* known;
@@ -1206,7 +1224,7 @@ typedef struct {
 	int nBases;
 	bool baseOk; /* made for this ROM (or for any of its release's) */
 	char okNote[300];
-	EmuWide wide; /* (WS-1) a GBA DS widescreen patch: its marker in the result */
+	EmuWide wide; /* (WS-1) a ManandEmu widescreen patch: its marker in the result */
 } PatchInfo;
 #define PATCH_ROWS 70
 static PatchInfo patchInfo[PATCH_ROWS];
@@ -1354,7 +1372,7 @@ static void patch_describe(const uint8_t* rom, size_t romN, uint32_t romCrc, con
 		snprintf(pi->note, sizeof(pi->note), tr("Made for another version of the game: it can't be switched on for this ROM"));
 	} else if (r != PATCH_APPLIED && compressed) {
 		snprintf(pi->note, sizeof(pi->note),
-		         tr("An xdelta made with compression, which GBA DS can't read: patch the ROM with it beforehand, or make it again without (xdelta3 -S none)"));
+		         tr("An xdelta made with compression, which ManandEmu can't read: patch the ROM with it beforehand, or make it again without (xdelta3 -S none)"));
 	} else if (r != PATCH_APPLIED) {
 		snprintf(pi->note, sizeof(pi->note), tr("Can't be read: not a patch, or damaged"));
 	} else if (pi->known && !pi->baseOk) {
@@ -1369,7 +1387,7 @@ static void patch_describe(const uint8_t* rom, size_t romN, uint32_t romCrc, con
 	if (r == PATCH_APPLIED) patch_ranges(rom, romN, out, outN, pi);
 	memset(&pi->wide, 0, sizeof(pi->wide));
 	if (r == PATCH_APPLIED && emu_wide_parse(out, outN, &pi->wide) && !pi->known) {
-		snprintf(pi->note, sizeof(pi->note), tr("GBA DS widescreen patch: the game at %d:%d (%d x %d). One widescreen patch is on at a time"),
+		snprintf(pi->note, sizeof(pi->note), tr("ManandEmu widescreen patch: the game at %d:%d (%d x %d). One widescreen patch is on at a time"),
 		         pi->wide.num, pi->wide.den, pi->wide.w, pi->wide.h);
 	}
 	free(out);
@@ -1391,7 +1409,7 @@ static void patch_title_type(const char* file, char* out, size_t size) {
 	snprintf(out, size, "%s (%s)", title, type);
 }
 
-/* the name in the list: with "widescreen 16:9" for a GBA DS widescreen patch (WS-1) */
+/* the name in the list: with "widescreen 16:9" for a ManandEmu widescreen patch (WS-1) */
 static void patch_label(const char* file, const PatchInfo* pi, char* out, size_t size) {
 	patch_title_type(file, out, size);
 	size_t n = strlen(out);
@@ -1400,7 +1418,7 @@ static void patch_label(const char* file, const PatchInfo* pi, char* out, size_t
 }
 
 static int game_screen(void);
-/* WS-6: GBA DS's widescreen patches for this game, at the screens' shapes, not here yet */
+/* WS-6: ManandEmu's widescreen patches for this game, at the screens' shapes, not here yet */
 static WideEntry wideOffer[2];
 static int nWideOffer, wideGenSeen = -1;
 
@@ -1464,7 +1482,7 @@ static void patch_rebuild(void) {
 		patch_label(patchInfo[i].file, &patchInfo[i], t, sizeof(t));
 		patch_row_add(PR_PATCH, patchInfo[i].file, t, patchInfo[i].note, patchInfo[i].usable);
 	}
-	/* WS-6: GBA DS's widescreen patches for the screens' shapes, to download */
+	/* WS-6: ManandEmu's widescreen patches for the screens' shapes, to download */
 	{
 		WideEntry all[16];
 		int n = widedl_for(emu.gameCode, emu.fileCrc, all, 16);
@@ -1480,8 +1498,8 @@ static void patch_rebuild(void) {
 			char label[300], note[600];
 			snprintf(label, sizeof(label), tr("Widescreen %d:%d: download"), e->num, e->den);
 			snprintf(note, sizeof(note),
-			         k == 0 ? tr("GBA DS's widescreen patch for this game, at the shape of the game's screen (%d:%d). A: download it, switch it on and restart")
-			                : tr("GBA DS's widescreen patch for this game, at the shape of the other screen (%d:%d). A: download it, switch it on and restart"),
+			         k == 0 ? tr("ManandEmu's widescreen patch for this game, at the shape of the game's screen (%d:%d). A: download it, switch it on and restart")
+			                : tr("ManandEmu's widescreen patch for this game, at the shape of the other screen (%d:%d). A: download it, switch it on and restart"),
 			         e->num, e->den);
 			patch_row_add(PR_DOWNLOAD, e->file, label, note, true);
 		}
@@ -1610,7 +1628,7 @@ static void open_patches(void) {
 		patch_describe(rom, romN, romCrc, path, pi);
 	}
 	free(rom);
-	widedl_refresh(cfg->stateDir); /* (WS-6: the list of GBA DS's widescreen patches, fetched once a run) */
+	widedl_refresh(cfg->stateDir); /* (WS-6: the list of ManandEmu's widescreen patches, fetched once a run) */
 	wideGenSeen = widedl_generation();
 	patch_rebuild();
 	patchSel = 0;
@@ -2182,11 +2200,11 @@ static void draw_paused_label(int o) {
 
 /* Status text on the top (first) screen while paused, with a drop shadow:
  * align -1 at the top left, 1 at the top right. */
-static void draw_status(const char* text, int align) {
+static void draw_status_at(const char* text, int align, int cy) {
 	int s = 0; /* the top screen, whatever is on it */
 	float px = ui_px(s);
 	int cap = px * 5;
-	int x = align < 0 ? (int) (px * 5) : screens[s].rect.w - (int) (px * 5), cy = px * 7;
+	int x = align < 0 ? (int) (px * 5) : screens[s].rect.w - (int) (px * 5);
 	/* on a key, so it shows over the game's picture (dark or light, as the menus) */
 	int tw = ui_font_width(TF_BOLD, cap, text), padX = px * 4, h = cap * 2 + px * 3;
 	SDL_Rect k = { align < 0 ? x - padX : x - tw - padX, cy - h / 2, tw + padX * 2, h };
@@ -2196,19 +2214,19 @@ static void draw_status(const char* text, int align) {
 
 /* While paused: the time (24-hour HH:MM) at the top left of the top screen
  * and the battery level at the top right. */
-static void draw_battery(void) {
+static void draw_battery_at(int cy) {
 	char buf[16];
 	time_t now = time(NULL);
 	struct tm tm;
 	if (localtime_r(&now, &tm)) {
 		snprintf(buf, sizeof(buf), "%02d:%02d", tm.tm_hour, tm.tm_min);
 		if (getenv("GBADS_CLOCK")) snprintf(buf, sizeof(buf), "%.5s", getenv("GBADS_CLOCK")); /* (tests: the same picture each run) */
-		draw_status(buf, -1);
+		draw_status_at(buf, -1, cy);
 	}
 	int pct = battery_percent();
 	if (pct >= 0) {
 		snprintf(buf, sizeof(buf), "%d%%", pct);
-		draw_status(buf, 1);
+		draw_status_at(buf, 1, cy);
 	}
 }
 
@@ -2217,7 +2235,7 @@ static void draw_battery(void) {
  * Swiping up from the bottom of the touchscreen brings up a bar along its
  * bottom, over whatever it shows, without pausing: the time, the battery
  * and the frames a second, then icon buttons: Save State, Load State,
- * Settings (the pause menu), Bug Report (bug_report) and Close GBA DS
+ * Settings (the pause menu), Bug Report (bug_report) and Close ManandEmu
  * (tapped twice). In games with another button layout, Controls above.
  * Swiping down, the pause menu opening or 5 seconds untouched put it
  * away. It is drawn inside the second screen's picture (the GBA's 240x160
@@ -2230,7 +2248,7 @@ static float barShown;          /* 0 hidden .. 1 all the way up (sliding) */
 static Uint32 barSince;         /* last touched */
 static Uint32 barLitAt;         /* a button's action just done: it shows white a moment */
 static int barLit = -1;
-static Uint32 barExitArmed;     /* Close GBA DS tapped once (a second tap within 3 s closes) */
+static Uint32 barExitArmed;     /* Close ManandEmu tapped once (a second tap within 3 s closes) */
 enum { G_NONE, G_TRACK, G_DONE, G_BTN, G_PIN };
 static int barGesture = G_NONE;
 static int barBtn = -1;         /* the button under the finger (G_BTN) */
@@ -2390,7 +2408,7 @@ static SDL_Rect bar_cell_g(int i) {
  * the game: then the game's picture. */
 static SDL_Rect bar_pic_full(int s) {
 	bool gameHere = nScreens == 1 || s == game_screen() || !((sec.mc || sec.logoOnly) && cfg->map);
-	return ui_image_rect(s, GBA_W, GBA_H, gameHere ? cfg->scale : cfg->mapScale);
+	return ui_image_rect(s, GBA_W, GBA_H, gameHere ? game_scale() : second_scale());
 }
 static SDL_Rect bar_to_screen(int s, SDL_Rect g) {
 	SDL_Rect p = bar_pic_full(s);
@@ -2530,7 +2548,7 @@ static int cv_text(int cx, int cy, int cap, const char* text, SDL_Color c, int m
 			if (e->b.alpha[y * e->b.w + x] > 90) cv_put(x0 + x, y0 + y, c);
 	return w;
 }
-/* Text in GBA DS's pixel font (pixfont.h: Jost's forms, one pixel thick, in two
+/* Text in ManandEmu's pixel font (pixfont.h: Jost's forms, one pixel thick, in two
  * sizes). What has a letter it lacks (other scripts, accents) is drawn in Jost,
  * thresholded, as above. */
 /* the text as plain ASCII for the pixel font (an em dash as a hyphen), or false if it has anything else */
@@ -3023,7 +3041,7 @@ static const char* ovl_row_label(int row) {
 	switch (row) {
 	case OR_MODE: return modes[SDL_clamp(cfg->overlayMode, 0, 2)];
 	case OR_SCREENS: return cfg->overlays == OVL_TOP ? N_("Which Screen: Top Only"): cfg->overlays == OVL_BOTTOM ? N_("Which Screen: Bottom Only"): N_("Which Screen: Both");
-	case OR_LOGO: return cfg->bezelLogo ? N_("GBA DS Logo: Show"): N_("GBA DS Logo: Hide");
+	case OR_LOGO: return cfg->bezelLogo ? N_("ManandEmu Logo: Show"): N_("ManandEmu Logo: Hide");
 	case OR_INNER: return N_("Inner Bezel Color");
 	case OR_OUTER: return N_("Outer Bezel Color");
 	default: return N_("Reset Bezels");
@@ -3412,7 +3430,7 @@ static void ovl_close_all(void) {
  * gba-ds.cfg, for this game or for all games); with none chosen, ab_swap's
  * layout. Before v1.5.4 a game's choices were kept in <game>.buttons: read
  * once into the game's own settings (fb_load). Only the game's keys change
- * (run loop, the GBA layout's branch): GBA DS's own screens keep B_A / B_B.
+ * (run loop, the GBA layout's branch): ManandEmu's own screens keep B_A / B_B.
  * In games with a layout picker (profile `controls`), the SNES / four-button
  * layout decides the face buttons wherever it's in use. */
 enum { FB_RIGHT, FB_BOTTOM, FB_TOP, FB_LEFT, FB_FACES, FB_L = FB_FACES, FB_R, FB_UP, FB_DOWN, FB_PADLEFT, FB_PADRIGHT, FB_COUNT };
@@ -3594,9 +3612,19 @@ static void draw_rows_page(int scr, const MenuGeom* mg) {
 		const char* key = rowKeys[curPage][i - 1];
 		int cy = r.y + r.h / 2, lc = cap * 9 / 10;
 		if (key[0] == '@') {
-			ui_font_text(scr, TF_BOLD, r.x + mg->pad, cy, lc, "Overlay colors and logo", C_TEXT, -1);
+			const char* lab = !strcmp(key, "@map") ? "Map buttons"
+			    : !strcmp(key, "@hotkeys-gba") ? "Hotkeys (GB Family)"
+			    : !strcmp(key, "@hotkeys-nds") ? "Hotkeys (Nintendo DS)"
+			    : !strcmp(key, "@learn-api") ? "API key, test & daily limit"
+			    : "Overlay colors and logo";
+			ui_font_text(scr, TF_BOLD, r.x + mg->pad, cy, lc, lab, C_TEXT, -1);
 			ui_font_text(scr, TF_BOLD, r.x + r.w - mg->pad, cy, cap, "›", sel ? C_TEXT : C_DIS, 1);
-			if (sel) note = N_("Opens the bezel's own page, for whichever the game or all games have");
+			if (sel) note = !strcmp(key, "@learn-api")
+			    ? "Enter the API key (masked, Show/Hide), test the connection, see today's quota."
+			    : !strncmp(key, "@hotkeys", 8)
+			    ? "Per-core shortcuts (hk_gba_* / hk_nds_* in prefs.cfg): the hotkey button held with another."
+			    : !strcmp(key, "@map") ? N_("Sets which of this device's buttons does what.")
+			    : N_("Opens the bezel's own page, for whichever the game or all games have");
 			continue;
 		}
 		const Setting* st = config_setting(key);
@@ -3634,7 +3662,7 @@ static void draw_rows_page(int scr, const MenuGeom* mg) {
 		if ((!strcmp(key, "pinball_live") && cfg->tallLive != tallLiveAtStart) ||
 		    (!strcmp(key, "game_boy_player") && gbp_changed()) ||
 		    ((!strcmp(key, "gb_palette") || !strcmp(key, "gb_dual") || !strcmp(key, "gb_border")) && gb_colours_changed())) {
-			/* changed since GBA DS started: it only counts once GBA DS is closed and started again */
+			/* changed since ManandEmu started: it only counts once ManandEmu is closed and started again */
 			int tc = SDL_max(6, cap * 5 / 8), gp2 = mg->pad / 2;
 			int px0 = r.x + mg->pad + lw + gp2 + (has ? ui_font_width(TF_BOLD, tc, "Game") + mg->pad + gp2 : 0);
 			const char* txt = N_("Restart required");
@@ -3742,7 +3770,17 @@ static void draw_tab_icon(int scr, int page, SDL_Rect box, SDL_Color fg, SDL_Col
 		icon_tri(scr, b, size, 2.5f, 5, 9.5f, 14, 1, fg);
 		icon_tri(scr, b, size, 12, 5, 9.5f, 14, 1, fg);
 		break;
-	case PG_MAP: /* a pin */
+	case PG_CORE: /* a chip: the running core's options only */
+		F(6, 6, 12, 12, 1.5f, fg);
+		F(9.5f, 9.5f, 5, 5, 1, bg);
+		for (int i = 0; i < 3; ++i) {
+			F(7.5f + i * 3.5f, 2.5f, 1.6f, 3.5f, 0.5f, fg);
+			F(7.5f + i * 3.5f, 18, 1.6f, 3.5f, 0.5f, fg);
+			F(2.5f, 7.5f + i * 3.5f, 3.5f, 1.6f, 0.5f, fg);
+			F(18, 7.5f + i * 3.5f, 3.5f, 1.6f, 0.5f, fg);
+		}
+		break;
+	default: /* a pin (Settings > Second Screen / System icons) */
 		icon_tri(scr, b, size, 6.2f, 12, 11.6f, 10.5f, 2, fg);
 		F(4.5f, 1.5f, 15, 15, 7.5f, fg);
 		F(9, 6, 6, 6, 3, bg);
@@ -3766,7 +3804,9 @@ static void draw_menu(void) {
 	/* (Overlays: the other screens undimmed, to show the bezel as it is) */
 	bool preview = ovlOpen || pickWhich >= 0 || hexOpen;
 	for (int s = 0; s < nScreens; ++s) if (!preview || s == scr) ui_dim(s, 170);
-	draw_battery();
+	/* clock/battery clear of the L1/R1 tab prompts: bottom margin when
+	 * the menu shares the top screen, top corners otherwise */
+	draw_battery_at(scr == 0 ? screens[0].rect.h - (int) (ui_px(0) * 7) : (int) (ui_px(0) * 7));
 	float px = ui_px(scr);
 	int cap = px * 11 / 2;   /* Futura capital height */
 	int rad = px * 3;        /* box corner radius */
@@ -3909,7 +3949,7 @@ static void draw_menu(void) {
 		int lc = cap;
 		if (tall_item(menuItems[i])) {
 			/* double height: the text as big as the button and its widest label allow */
-			static const char* const tallLabels[] = { "Close Game", "Close GBA DS", "Are You Sure?" };
+			static const char* const tallLabels[] = { "Close Game", "Close ManandEmu", "Are You Sure?" };
 			int widest = 1;
 			for (size_t k = 0; k < sizeof(tallLabels) / sizeof(*tallLabels); ++k) widest = SDL_max(widest, ui_label_width(scr, 100, tallLabels[k]));
 			lc = SDL_min(r.h * 2 / 5, (r.w - mg.pad * 2) * 100 / widest);
@@ -3920,7 +3960,7 @@ static void draw_menu(void) {
 		int lastRow = SDL_min(nMenuRows, ROW_VIS) - 1;
 		SDL_Rect last = { 0, mg.top + lastRow * (mg.h + mg.gap), 0, mg.h };
 		int nc = SDL_min(mg.noteCap, mg.noteCap * mg.w / SDL_max(1, ui_font_width(TF_BOLD, mg.noteCap, menuNote)));
-		/* (the last item is always a whole row: Close GBA DS, Show FPS...) */
+		/* (the last item is always a whole row: Close ManandEmu, Show FPS...) */
 		ui_font_text(scr, TF_BOLD, screens[scr].rect.w / 2, last.y + last.h + mg.h * 3 / 5, nc, menuNote, C_GOLD, 0);
 	}
 	if (nScreens > 1) {
@@ -4262,7 +4302,7 @@ static bool state_file_save(const char* path) {
  * back by second_frame_start) */
 
 /* Save states, with the RetroAchievements progress beside them (<state>.ra;
- * for one in RetroArch's folder, in GBA DS's own: <state_dir>/retroarch/) */
+ * for one in RetroArch's folder, in ManandEmu's own: <state_dir>/retroarch/) */
 static const char* state_ra_side(const char* path) {
 	static char side[1200];
 	if (!state_is_retroarch(path)) return path;
@@ -4320,9 +4360,9 @@ static bool state_load(const char* path) {
 	bool ok = emu_state_load_file(&emu, path);
 	stateLoadBios = ok ? BIOS_REFUSAL_NONE : emu_state_file_bios_refusal(&emu, path);
 	{
-		static const char* const kinds[] = { "no file", "GBA DS's / mGBA's", "RetroArch's", "another emulator's", "unreadable" };
+		static const char* const kinds[] = { "no file", "ManandEmu's / mGBA's", "RetroArch's", "another emulator's", "unreadable" };
 		fprintf(stderr, "load state: %s: %s (%s%s)\n", path, ok ? "loaded" : "not loaded", kinds[stateLoadKind],
-		        stateLoadKind == STATE_FILE_RETROARCH ? (fromGbads ? ", saved by GBA DS" : ", saved by RetroArch") : "");
+		        stateLoadKind == STATE_FILE_RETROARCH ? (fromGbads ? ", saved by ManandEmu" : ", saved by RetroArch") : "");
 		if (stateLoadBios != BIOS_REFUSAL_NONE)
 			fprintf(stderr, "load state: refused by mGBA: %s\n", stateLoadBios == BIOS_REFUSAL_STATE_HAS_BIOS
 			                                                         ? "saved inside the GBA BIOS, which this game isn't run with"
@@ -4331,7 +4371,7 @@ static bool state_load(const char* path) {
 	stateWarned = false;
 	if (ok && !stateNoCheck) state_rom_check(path);
 	if (ok) {
-		/* (saved by RetroArch over one of GBA DS's: the progress kept with
+		/* (saved by RetroArch over one of ManandEmu's: the progress kept with
 		 * that one is another moment's, so achievements start over) */
 		const char* side = state_ra_side(path);
 		if (side != path && !fromGbads) {
@@ -4392,7 +4432,7 @@ __attribute__((export_name("web_wide"))) void web_wide(int num, int den) {
 	wideForceFromPage = wideForcePending = true;
 }
 
-/* State Saver's GBA DS tab: states saved and loaded from the page, between frames */
+/* State Saver's ManandEmu tab: states saved and loaded from the page, between frames */
 static bool webPlaying;
 __attribute__((export_name("web_save_state"))) int web_save_state(const char* path) {
 	return webPlaying && state_save(path);
@@ -4413,7 +4453,7 @@ __attribute__((export_name("web_load_state"))) int web_load_state(const char* pa
 /* README.txt in the bug-reports folder: how to send a report (written with
  * the first report, if it isn't there; replaced when the text changes) */
 static const char bugReadme[] =
-	"GBA DS bug reports\n"
+	"ManandEmu bug reports\n"
 	"==================\n"
 	"\n"
 	"Each zip in this folder is one bug report, saved by the quick bar's bug\n"
@@ -4425,7 +4465,7 @@ static const char bugReadme[] =
 	"  - GAME-DATE-keys.txt        every button you pressed in between\n"
 	"  - GAME-DATE-info.txt        your note (if you typed one), your device,\n"
 	"                              system, screens and settings, and the end\n"
-	"                              of GBA DS's log\n"
+	"                              of ManandEmu's log\n"
 	"\n"
 	"In the pinball games' two-screen view, also what both screens showed\n"
 	"(GAME-DATE-tall.png, with the two extra copies' own pictures), the\n"
@@ -4470,8 +4510,8 @@ static const char bugReadme[] =
 	"  - Anything you changed in Settings or gba-ds.cfg, and whether cheats\n"
 	"    were on.\n"
 	"\n"
-	"If GBA DS crashes, won't start, or a game won't load (so there's no way\n"
-	"to make a report), attach gba-ds.log instead: it's in the GBA DS folder,\n"
+	"If ManandEmu crashes, won't start, or a game won't load (so there's no way\n"
+	"to make a report), attach gba-ds.log instead: it's in the ManandEmu folder,\n"
 	"next to this bug-reports folder. Say which system you use (ROCKNIX,\n"
 	"BananaOS, Anbernic's own system, Android) and which device.\n"
 	"\n"
@@ -4630,11 +4670,11 @@ static void log_path(char* out, size_t size) {
 #endif
 }
 
-/* The report's -info.txt: the device and system, GBA DS's settings, the
+/* The report's -info.txt: the device and system, ManandEmu's settings, the
  * game and the end of the log (without lines about passwords or tokens). */
 static void bug_info(Text* t, const char* date, uint64_t back) {
 #ifdef GBADS_VERSION
-	text_add(t, "GBA DS %s bug report, %s\n\n", GBADS_VERSION, date);
+	text_add(t, "ManandEmu %s bug report, %s\n\n", GBADS_VERSION, date);
 #endif
 	text_add(t, "== Device\n");
 	char line[256];
@@ -4697,7 +4737,7 @@ static void bug_info(Text* t, const char* date, uint64_t back) {
 		text_add(t, "Save states: shared with RetroArch in %s (%s, %s); slot %d\n", gp.raDir, cfg->raStateDir[0] ? "chosen by hand" : "from its settings",
 		         gp.raCompress ? "compressed" : "uncompressed", stateSlot);
 	else
-		text_add(t, "Save states: GBA DS's own%s; slot %d\n", !strcmp(cfg->stateFolder, "retroarch") ? " (shared with RetroArch, but its folder wasn't found)" : "",
+		text_add(t, "Save states: ManandEmu's own%s; slot %d\n", !strcmp(cfg->stateFolder, "retroarch") ? " (shared with RetroArch, but its folder wasn't found)" : "",
 		         stateSlot);
 
 	text_add(t, "\n== Settings\n");
@@ -4817,13 +4857,13 @@ static bool bug_report(char* out, size_t outSize) {
 #else
 	const char* version = "?";
 #endif
-	text_add(&t, "# GBA DS bug report, %s\n", date);
-	text_add(&t, "# GBA DS %s, %s (%s%s%s)\n", version, gp.base, emu.gameCode, strcmp(sec.subCode, emu.gameCode) ? ", playing " : "",
+	text_add(&t, "# ManandEmu bug report, %s\n", date);
+	text_add(&t, "# ManandEmu %s, %s (%s%s%s)\n", version, gp.base, emu.gameCode, strcmp(sec.subCode, emu.gameCode) ? ", playing " : "",
 	         strcmp(sec.subCode, emu.gameCode) ? sec.subCode : "");
 	text_add(&t, "# Controls: %s. Cheats on: %d.\n", ctlProf ? ctl_name(ctlMode) : "GBA", cheats_on(&cheats));
 	text_add(&t, "# %s is the game %.1f seconds (%llu frames) before %s.\n", name[1], (to - from) / fps60,
 	         (unsigned long long) (to - from), name[0]);
-	text_add(&t, "# The keys the game got from then on (after GBA DS's button layouts), by frame:\n#\n");
+	text_add(&t, "# The keys the game got from then on (after ManandEmu's button layouts), by frame:\n#\n");
 	text_add(&t, "#  frame    time  event\n");
 	unsigned prev = 0;
 	uint64_t since[10] = { 0 };
@@ -4911,7 +4951,7 @@ static bool bug_report(char* out, size_t outSize) {
 		bool xok = stbi_write_png(xtmp[0], GBA_W * 3, GBA_H * 2, 4, sheet, GBA_W * 3 * 4) != 0;
 		FILE* f = fopen(xtmp[1], "wb");
 		if (f) {
-			fprintf(f, "# GBA DS live view, the last %u frames (top/bottom screen and the copies' rows; twins.c update_tall)\n",
+			fprintf(f, "# ManandEmu live view, the last %u frames (top/bottom screen and the copies' rows; twins.c update_tall)\n",
 			        tallLogN < TALL_LOG ? tallLogN : TALL_LOG);
 			for (unsigned i = tallLogN > TALL_LOG ? tallLogN - TALL_LOG : 0; i < tallLogN; ++i) fprintf(f, "%s\n", tallLog[i % TALL_LOG]);
 			fclose(f);
@@ -5210,7 +5250,7 @@ static double audioSpeed = 1.0; /* emulated time per real time */
 /* ---- Keeping the game and its sound going while a frame's present is held
  * up (issue #50). On one player's RG DS Plus (ROCKNIX, a second SD card),
  * presenting a frame stalled for half a second every few seconds: the
- * graphics driver waiting for sway to give a buffer back. Nothing in GBA DS
+ * graphics driver waiting for sway to give a buffer back. Nothing in ManandEmu
  * can make the screen take the frame sooner, but the emulator isn't needed
  * for presenting: once a present has taken 1.5 frames, this thread runs the
  * game's frames on time with the last keys held (run_frame, as the frame
@@ -5503,9 +5543,51 @@ void prefs_save(Config* cfg) {
 
 static bool gameTexAll = true; /* upload the game's frame to every view next time */
 
+/* ManandEmu 0.6.3: last raw core frame (Primary picture only, ARGB) for
+ * Learning Screen OCR. PixelCopy of the SDL window returned black frames
+ * (GL surface captured before presentation); the raw mGBA framebuffer
+ * cannot be black for that reason and carries no bezel/shader/overlay. */
+#ifdef __ANDROID__
+static uint32_t learnFrame[GBA_W * GBA_H];
+static int learnFrameW, learnFrameH;
+static pthread_mutex_t learnFrameLock = PTHREAD_MUTEX_INITIALIZER;
+static void learn_frame_snapshot(const uint32_t* shown, int pitch) {
+	if (!emu_fb_ready(&emu) || pitch != GBA_W) return;
+	int w = emu.picW > 0 ? emu.picW : GBA_W, h = emu.picH > 0 ? emu.picH : GBA_H;
+	int x0 = emu.picX, y0 = emu.picY;
+	if (w > GBA_W) w = GBA_W;
+	if (h > GBA_H) h = GBA_H;
+	pthread_mutex_lock(&learnFrameLock);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			uint32_t v = shown[(y0 + y) * pitch + x0 + x]; /* XBGR: bytes R,G,B,X */
+			learnFrame[y * w + x] = 0xFF000000u | ((v & 0xFF) << 16) | (v & 0xFF00u) | ((v >> 16) & 0xFF);
+		}
+	learnFrameW = w;
+	learnFrameH = h;
+	pthread_mutex_unlock(&learnFrameLock);
+}
+bool game_capture_frame(uint32_t* dst, int cap, int* w, int* h) {
+	pthread_mutex_lock(&learnFrameLock);
+	*w = learnFrameW;
+	*h = learnFrameH;
+	bool ok = *w > 0 && *h > 0 && cap >= *w * *h;
+	if (ok) memcpy(dst, learnFrame, (size_t) *w * *h * sizeof(uint32_t));
+	pthread_mutex_unlock(&learnFrameLock);
+	return ok;
+}
+#else
+bool game_capture_frame(uint32_t* dst, int cap, int* w, int* h) {
+	(void) dst; (void) cap; *w = *h = 0; return false;
+}
+#endif
+
 /* The game's picture to view i's texture: `shown`, XBGR8888 with `pitch` words to a row, or (NULL) what mGBA drew. */
 static void game_upload(int i, const uint32_t* shown, int pitch) {
 	if (!shown) shown = emu_fb(&emu), pitch = GBA_W;
+#ifdef __ANDROID__
+	if (i == 0 && shown == emu_fb(&emu)) learn_frame_snapshot(shown, pitch);
+#endif
 	int bytes;
 	const uint32_t* px = game_tex_px(shown, pitch, &bytes);
 	ui_update_texture(gameTex[i], px, bytes);
@@ -5516,18 +5598,114 @@ static SDL_Texture* const* game_textures(void) {
 	return gameTex;
 }
 
-static void swap_screens(void) {
-	/* the game moves to the other view, whose copy of the frame may be old
-	 * (frames go only where the game is shown; the menu uploads none) */
-	if (emu_fb_ready(&emu)) {
+/* ManandEmu 0.6.0: GBA scaling/shader hacks mapped onto the existing
+ * GPU upscalers (upscale_shaders.c: scale2x/4x, hqx, xBR) and shader
+ * patterns, so they run at full speed on mobile GPUs. "keep" (the
+ * default) leaves the player's Display choices untouched. */
+static void apply_gba_hacks(void) {
+	const char* sc = cfg->gbaScalingHack;
+	if (!strcmp(sc, "1x")) cfg->filter = FILTER_SHARP;
+	else if (!strcmp(sc, "2x")) cfg->filter = FILTER_SCALE2X;
+	else if (!strcmp(sc, "3x")) cfg->filter = FILTER_XBR_LV3;
+	else if (!strcmp(sc, "4x")) cfg->filter = FILTER_SCALE4X;
+	else if (!strcmp(sc, "sharp")) cfg->filter = FILTER_XBR_LV2;
+	const char* sh = cfg->gbaShaderHack;
+	if (!strcmp(sh, "none") || !strcmp(sh, "bilinear")) cfg->shader = SH_OFF;
+	else if (!strcmp(sh, "sharp_bilinear")) cfg->shader = SH_SOFT;
+	else if (!strcmp(sh, "lcd_grid")) cfg->shader = SH_GRID;
+	else if (!strcmp(sh, "crt")) cfg->shader = SH_SCANLINES;
+	else if (!strcmp(sh, "color_boost")) cfg->colorCorrection = true;
+	if (!strcmp(sc, "keep") && !strcmp(sh, "bilinear"))
+		cfg->filter = FILTER_SMOOTH;
+	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, cfg->filter == FILTER_SMOOTH ? "linear" : "nearest");
+}
+
+/* ManandEmu screens: Primary (game) and Secondary, whose content is
+ * either the game's secondary (map/logo) or the Learning Screen.
+ * Learning only ever occupies the Secondary slot. Legacy 0.6.0 values
+ * (active_screen=2, third_screen=split) migrate to that model. */
+static bool learningShown;
+static bool learning_on(void) { return strcmp(cfg->thirdScreen, "off") != 0; }
+/* Legacy migration, called once when a game loads (config.c also does
+ * it per file load). Apply paths must NOT do this: forcing
+ * third_screen="second" there made Toggle Second off impossible. */
+static void screens_normalize_legacy(void) {
+	if (cfg->activeScreen == 2) { cfg->activeScreen = 0; strcpy(cfg->thirdScreen, "second"); }
+	if (cfg->activeScreen < 0 || cfg->activeScreen > 1) cfg->activeScreen = 0;
+	if (!strcmp(cfg->thirdScreen, "split")) strcpy(cfg->thirdScreen, "second");
+}
+static void learning_apply(void) {
+	/* Z-order (0.6.4): Learning sits in the game-screen layer, level
+	 * with Primary/Secondary, never over the menu. The panel is an
+	 * Android view above the SDL surface, so it hides while the pause
+	 * menu (or an unpinned quick bar) is up and returns after. */
+	bool show = learning_on() && !menuOpen && !(barOpen && !cfg->barPinned);
+	if (show && cfg->singleScreen) cfg->singleScreen = false; /* auto dual: Primary + Secondary/Learning */
+#ifdef __ANDROID__
+	if (!show) android_learning_panel(false, "second");
+	else if (nScreens >= 2) {
+		int sec = 1 - game_screen();
+		/* 0.6.3: the Secondary picture box itself (aspect-fit inside its
+		 * half, same margins as the logo/map box), not the full-height
+		 * half the panel used to fill like a sidebar. */
+		SDL_Rect pic = ui_image_rect(sec, GBA_W, GBA_H, second_scale());
+		SDL_Rect r = { screens[sec].rect.x + pic.x, screens[sec].rect.y + pic.y, pic.w, pic.h };
+		/* 0.6.5: Primary content box too, so Focus Mode ROI ratios are
+		 * relative to the game picture (not the whole phone). */
+		int pri = game_screen();
+		SDL_Rect ppic = ui_image_rect(pri, game_tex_w(), game_tex_h(), game_scale());
+		SDL_Rect pr = { screens[pri].rect.x + ppic.x, screens[pri].rect.y + ppic.y, ppic.w, ppic.h };
+		int vw = 0, vh = 0;
+		if (views[screens[sec].view].win) SDL_GetWindowSize(views[screens[sec].view].win, &vw, &vh);
+		if (vw > 0 && vh > 0 && screens[sec].view == 0) {
+			char mode[160];
+			snprintf(mode, sizeof(mode), "slot:%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+			         r.x, r.y, r.w, r.h, vw, vh, pr.x, pr.y, pr.w, pr.h);
+			android_learning_panel(true, mode);
+		} else android_learning_panel(true, "half");
+	} else android_learning_panel(true, "half");
+#endif
+	learningShown = show;
+	commit_current("third_screen");
+}
+static void screens_apply(void) {
+	if (cfg->activeScreen < 0 || cfg->activeScreen > 1) cfg->activeScreen = 0; /* legacy 2 already normalized at load */
+	if (learning_on()) cfg->singleScreen = false; /* Learning in Secondary slot: dual layout */
+	singleShowsMap = cfg->singleScreen && cfg->activeScreen == 1;
+	if (!cfg->singleScreen) cfg->swap = cfg->activeScreen == 1;
+	ui_layout();
+	overlays_reload();
+	gameTexAll = true;
+	if (emu_fb_ready(&emu))
 		for (int i = 0; i < nViews; ++i) game_upload(i, NULL, GBA_W);
-	}
-	if (nScreens < 2) {
-		singleShowsMap = !singleShowsMap;
-		return;
-	}
-	cfg->swap = !cfg->swap;
-	commit_current("swap"); /* (the layer in force: this game's own, or all games') */
+	learning_apply();
+	commit_current("active_screen");
+	commit_current("single_screen");
+	ui_osd("%s", cfg->singleScreen
+		? (cfg->activeScreen == 0 ? "Single: Primary" : "Single: Secondary")
+		: learning_on() ? "Primary + Learning (Secondary slot)"
+		: (cfg->activeScreen == 0 ? "Primary first" : "Secondary first"));
+}
+static void swap_screens(void) {
+	/* Swap exchanges Primary and Secondary (Learning, when on, stays in
+	 * the Secondary slot and moves with it). */
+	cfg->activeScreen = cfg->activeScreen == 1 ? 0 : 1;
+	screens_apply();
+}
+static void toggle_single_screen(void) {
+	/* From Learning: go Single and close Learning in one press (the
+	 * state screens_apply would otherwise force back to Dual). */
+	cfg->singleScreen = !cfg->singleScreen;
+	if (cfg->singleScreen && learning_on()) strcpy(cfg->thirdScreen, "off");
+	screens_apply();
+}
+static void toggle_second_screen(void) {
+	/* Secondary <-> Learning, in-game, both ways. Turning Learning on
+	 * forces Dual (screens_apply); turning it off stays Dual with the
+	 * game's Secondary -- Single is Toggle Single's job alone. */
+	strcpy(cfg->thirdScreen, learning_on() ? "off" : "second");
+	if (learning_on()) cfg->singleScreen = false;
+	screens_apply();
 }
 
 /* Display > Shader, or the shader hotkey: the pattern over the pixels */
@@ -5546,7 +5724,7 @@ static void set_shader(int sh) {
  * SELECT or START as the hotkey still reach the game when tapped alone;
  * L3 tapped alone opens the quick menu, as it does when it isn't the hotkey. */
 static void hotkeys_setup(void) {
-	hotkeys_resolve(cfg, &hkMod, hkBtn, true);
+	hotkeys_resolve_core(cfg, 0, &hkMod, hkBtn, true); /* GB Family profile */
 	hotkeys_resolve_holds(cfg, hkMod, hkHold, true);
 	char line[400];
 	int n = snprintf(line, sizeof(line), "hotkey: %s +", hotkeyBtnNames[hkMod]);
@@ -5586,11 +5764,18 @@ static void menu_layout_sync(void) {
 	int was = nScreens;
 	ui_face(menuOpen ? UI_FACE_MENU : UI_FACE_GAME);
 	if (nScreens != was) overlays_reload(), gameTexAll = true;
+	/* Learning under the menu layer: re-apply when menu/bar state flips */
+	static bool learnMenuUp;
+	bool up = menuOpen || (barOpen && !cfg->barPinned);
+	if (up != learnMenuUp) {
+		learnMenuUp = up;
+		if (learning_on()) learning_apply();
+	}
 }
 
 /* s: the physical screen (0 top, 1 bottom); which: what's on it (0 the game, 1 the second screen) */
 static void load_overlay(int s, int which) {
-	const char* scale = which ? cfg->mapScale : cfg->scale;
+	const char* scale = which ? second_scale() : game_scale();
 	const char* match = strcmp(cfg->screenMatch, "keep") && ui_screens_differ() ? cfg->screenMatch : NULL;
 	/* Screen Placement: Closest to Gap moves the picture where it doesn't
 	 * fill the screen's height (Pixel Perfect, Full Width): an overlay made
@@ -5627,7 +5812,7 @@ static void load_overlay(int s, int which) {
 	}
 }
 
-/* GBA DS's own bezel round screen s's picture (bezel.c): in the player's
+/* ManandEmu's own bezel round screen s's picture (bezel.c): in the player's
  * colours and with their logo setting (Overlays: Generated; while the
  * colour picker is open, its colour as it's picked), or in the defaults
  * (a screen without a PNG in Overlays: Custom). Nothing where the picture
@@ -5642,6 +5827,12 @@ static void draw_bezel(int s, int pw, int ph, const char* mode, bool defaults) {
 	bool logo = true;
 	if (!defaults) {
 		in = hex_rgb(cfg->bezelInner), out = hex_rgb(cfg->bezelOuter), logo = cfg->bezelLogo;
+		/* 0.6.7 render guard (prefs migration is in config.c): a saved
+		 * green bezel colour falls back to the neutral default. */
+		{ int r = (in >> 16) & 0xFF, g = (in >> 8) & 0xFF, b = in & 0xFF;
+		  if (g > r + 24 && g > b + 24) in = BEZEL_INNER_DEFAULT; }
+		{ int r = (out >> 16) & 0xFF, g = (out >> 8) & 0xFF, b = out & 0xFF;
+		  if (g > r + 24 && g > b + 24) out = BEZEL_OUTER_DEFAULT; }
 		if (pickWhich == 0) in = pick_rgb();
 		if (pickWhich == 1) out = pick_rgb();
 	}
@@ -5670,6 +5861,11 @@ static void draw_bezel(int s, int pw, int ph, const char* mode, bool defaults) {
 
 /* Overlays: on for this physical screen (one screen: the top one's setting) */
 static bool overlay_on(int s) {
+	/* 0.6.7 full-bleed on one display (phone): the generated bezel is the
+	 * frame/logo bands round the picture -- and, with a green saved
+	 * colour, the green outline. Custom PNG overlays still draw; a
+	 * two-display handheld keeps its bezel. */
+	if (nViews == 1 && cfg->overlayMode == OVM_GENERATED) return false;
 	return cfg->overlayMode != OVM_OFF && (cfg->overlays & (s == 1 && nScreens == 2 ? OVL_BOTTOM : OVL_TOP));
 }
 
@@ -5682,7 +5878,7 @@ static void draw_overlay(int s, int which) {
 			return;
 		}
 	}
-	if (which) draw_bezel(s, GBA_W, GBA_H, cfg->mapScale, cfg->overlayMode != OVM_GENERATED);
+	if (which) draw_bezel(s, GBA_W, GBA_H, second_scale(), cfg->overlayMode != OVM_GENERATED);
 	else draw_bezel(s, game_tex_w(), game_tex_h(), game_scale(), cfg->overlayMode != OVM_GENERATED);
 }
 
@@ -5706,7 +5902,7 @@ static void draw_osd(void) {
 	int s = ui_touch_screen();
 	SDL_Rect r = screens[s].rect;
 	bool gameHere = nScreens == 1 || s == game_screen() || !((sec.mc || sec.logoOnly) && cfg->map);
-	SDL_Rect img = gameHere ? ui_image_rect(s, game_tex_w(), game_tex_h(), game_scale()) : ui_image_rect(s, GBA_W, GBA_H, cfg->mapScale);
+	SDL_Rect img = gameHere ? ui_image_rect(s, game_tex_w(), game_tex_h(), game_scale()) : ui_image_rect(s, GBA_W, GBA_H, second_scale());
 	int gap = r.h - (img.y + img.h);
 	int fpx = small_text_px(s);
 	int fy = gap >= 7 * fpx + 2 ? img.y + img.h + (gap - 7 * fpx) / 2 : r.h - fpx * 9;
@@ -5797,7 +5993,7 @@ static void make_logo_canvas(void) {
 /* the second screen's scale for a picture made at 2x (the HUD's): Pixel Perfect in whole GBA pixels, as a
  * GBA-sized picture on that screen is */
 static const char* map_scale_2x(void) {
-	return strcmp(cfg->mapScale, "integer") ? cfg->mapScale : "integer-2x";
+	return strcmp(second_scale(), "integer") ? second_scale() : "integer-2x";
 }
 
 static void draw_game(void) {
@@ -5812,7 +6008,7 @@ static void draw_game(void) {
 				/* no map: the other screen black, in its bezel if it has one (a Game Boy game's:
 				 * idle grey, the same as a logo's, with no logo: GB-3) */
 				if (emu_is_gb(&emu) && (logoCanvasTex[0] || logoCanvasTex[1]))
-					ui_image_pixels(s, logoCanvasTex, GBA_W, GBA_H, cfg->mapScale, SHADER_ON | UI_PIX_UPSCALE);
+					ui_image_pixels(s, logoCanvasTex, GBA_W, GBA_H, second_scale(), SHADER_ON | UI_PIX_UPSCALE);
 				if (overlay_on(s)) draw_overlay(s, 1);
 				continue;
 			}
@@ -5842,15 +6038,15 @@ static void draw_game(void) {
 			/* WarioWare: Twisted!'s Touch mode: the menu's wheel, turned with the dial (WWT-4) */
 			ww_wheel_update();
 			ui_fill(s, (SDL_Rect) { 0, 0, r.w, r.h }, borderColor);
-			ui_image_pixels(s, ww.tex, GBA_W, GBA_H, cfg->mapScale, SHADER_ON | UI_PIX_UPSCALE);
+			ui_image_pixels(s, ww.tex, GBA_W, GBA_H, second_scale(), SHADER_ON | UI_PIX_UPSCALE);
 		} else if (ww_gyro_shown()) {
 			/* Gyro mode: the logo on white, tilting with the sensor (WWT-2) */
 			ww_gyro_update();
 			ui_fill(s, (SDL_Rect) { 0, 0, r.w, r.h }, borderColor);
-			ui_image_pixels(s, ww.tex, GBA_W, GBA_H, cfg->mapScale, SHADER_ON | UI_PIX_UPSCALE);
+			ui_image_pixels(s, ww.tex, GBA_W, GBA_H, second_scale(), SHADER_ON | UI_PIX_UPSCALE);
 		} else if (shown == SHOWN_COMBAT) {
 			ui_fill(s, (SDL_Rect) { 0, 0, r.w, r.h }, borderColor);
-			ui_image_pixels(s, combatTex, sec.mapW, sec.mapH, cfg->mapScale, SHADER_ON | UI_PIX_UPSCALE);
+			ui_image_pixels(s, combatTex, sec.mapW, sec.mapH, second_scale(), SHADER_ON | UI_PIX_UPSCALE);
 		} else if (shown == SHOWN_HUD) {
 			/* the HUD picture is at 2x: a grid cell per GBA pixel */
 			ui_fill(s, (SDL_Rect) { 0, 0, r.w, r.h }, borderColor);
@@ -5858,27 +6054,27 @@ static void draw_game(void) {
 			else ui_image_pixels(s, hudTex, HUD_CW, HUD_CH, map_scale_2x(), (SHADER_ON ? 2 : 0) | UI_PIX_UPSCALE);
 		} else if (shown == SHOWN_MAP) {
 			ui_fill(s, (SDL_Rect) { 0, 0, r.w, r.h }, borderColor);
-			ui_image_pixels(s, mapTex, sec.mapW, sec.mapH, cfg->mapScale, SHADER_ON | UI_PIX_UPSCALE);
+			ui_image_pixels(s, mapTex, sec.mapW, sec.mapH, second_scale(), SHADER_ON | UI_PIX_UPSCALE);
 		} else if ((logoCanvasTex[0] || logoCanvasTex[1]) && logoCanvas2x) {
 			/* hud.logoScale: the logo made at 2x like the HUD picture, a grid cell per GBA pixel */
 			ui_image_pixels(s, logoCanvasTex, HUD_CW, HUD_CH, map_scale_2x(), (SHADER_ON ? 2 : 0) | UI_PIX_UPSCALE);
 		} else if ((logoCanvasTex[0] || logoCanvasTex[1]) && logoSub > 1) {
 			/* a scraped logo at full resolution (GEN-11): its picture made at
 			 * LOGO_SUB pixels per GBA pixel, onto where the GBA picture goes */
-			SDL_Rect area = ui_image_rect(s, GBA_W, GBA_H, cfg->mapScale);
+			SDL_Rect area = ui_image_rect(s, GBA_W, GBA_H, second_scale());
 			ui_image(s, logoCanvasTex, GBA_W * logoSub, GBA_H * logoSub, "stretch", &area);
 		} else if (logoCanvasTex[0] || logoCanvasTex[1]) {
 			/* no map yet (title screen, intro...): the game's logo, as if the
 			 * game drew it on a second GBA screen */
-			ui_image_pixels(s, logoCanvasTex, GBA_W, GBA_H, cfg->mapScale, SHADER_ON | UI_PIX_UPSCALE);
+			ui_image_pixels(s, logoCanvasTex, GBA_W, GBA_H, second_scale(), SHADER_ON | UI_PIX_UPSCALE);
 		} else if (logoTex[0] || logoTex[1]) {
 			/* a user's high-resolution logo: fitted to where the picture goes */
-			SDL_Rect area = ui_image_rect(s, GBA_W, GBA_H, cfg->mapScale);
+			SDL_Rect area = ui_image_rect(s, GBA_W, GBA_H, second_scale());
 			ui_image(s, logoTex, logoW, logoH, logoPixel ? "integer" : "fit", &area);
 		} else if (sec.logoOnly) {
 			/* no logo to show (none extracted for this game yet): its name */
 			const MapProfile* tp = profile_find(emu.gameCode);
-			SDL_Rect area = ui_image_rect(s, GBA_W, GBA_H, cfg->mapScale);
+			SDL_Rect area = ui_image_rect(s, GBA_W, GBA_H, second_scale());
 			int in = area.w / 10;
 			area = (SDL_Rect) { area.x + in, area.y + in, area.w - in * 2, area.h - in * 2 };
 			if (tp) ui_title_block(s, area, tp->title, (int) (ui_px(s) * 14), (SDL_Color) { 236, 236, 244, 255 });
@@ -5931,7 +6127,7 @@ static void game_keys_reload(void) {
 }
 
 static void write_setting(const char* path, const char* header, const Config* c, const Setting* st) {
-	char lines[2][2][24];
+	char lines[2][2][160];
 	const char* kv[2][2];
 	int n = config_setting_lines(c, st, lines);
 	for (int i = 0; i < n; ++i) kv[i][0] = lines[i][0], kv[i][1] = lines[i][1];
@@ -5981,6 +6177,13 @@ static void setting_applied(const Setting* st) {
 		if (emu_fb_ready(&emu)) {
 			for (int i = 0; i < nViews; ++i) game_upload(i, NULL, GBA_W);
 		}
+	} else if (!strcmp(k, "gba_scaling_hack") || !strcmp(k, "gba_shader_hack")) {
+		apply_gba_hacks();
+		ui_shader(shader_now());
+		ui_color_correction(correction_mode());
+		rebuild_textures();
+	} else if (!strcmp(k, "single_screen") || !strcmp(k, "active_screen") || !strcmp(k, "third_screen")) {
+		screens_apply();
 	} else if (!strcmp(k, "single_layout") || !strcmp(k, "single_size") || !strcmp(k, "pad_cover")) {
 		ui_layout(); /* (the screens are cut again from the window) */
 		overlays_reload();
@@ -6003,7 +6206,7 @@ static void setting_applied(const Setting* st) {
 	} else if (!strcmp(k, "ab_swap") || !strncmp(k, "button_", 7)) {
 		fb_default();
 	} else if (!strcmp(k, "pinball_live")) {
-		snprintf(menuNote, sizeof(menuNote), tr("Takes effect after you close and restart GBA DS"));
+		snprintf(menuNote, sizeof(menuNote), tr("Takes effect after you close and restart ManandEmu"));
 	} else if (!strcmp(k, "cpu_boost")) {
 		second_cpu_speed_apply(); /* (at once: GTA-8) */
 	}
@@ -6032,6 +6235,15 @@ static void row_change(const char* key, int dir, bool all) {
 		ovlOpen = true;
 		ovlSel = 0;
 		ovlPress = -1;
+		return;
+	}
+	if (!strcmp(key, "@map")) { mapper_run(cfg); return; }
+	if (!strcmp(key, "@hotkeys-gba")) { hotkeys_run_core(cfg, 0); return; }
+	if (!strcmp(key, "@hotkeys-nds")) { hotkeys_run_core(cfg, 1); return; }
+	if (!strcmp(key, "@learn-api")) {
+#ifdef __ANDROID__
+		android_learn_setup();
+#endif
 		return;
 	}
 	const Setting* st = config_setting(key);
@@ -6078,7 +6290,7 @@ static void row_reset(const char* key) {
 		snprintf(menuNote, sizeof(menuNote), tr("Already the value for all games"));
 		return;
 	}
-	char lines[2][2][24];
+	char lines[2][2][160];
 	const char* keys[2];
 	int n = config_setting_lines(cfg, st, lines);
 	for (int i = 0; i < n; ++i) keys[i] = lines[i][0];
@@ -6213,7 +6425,7 @@ static bool activate(int item, enum GameExit* exitTo) {
 		const char* lost = cfg->autoSave ? N_("your place is saved"): N_("unsaved progress is lost");
 		if (item == M_HARDCORE) snprintf(menuNote, sizeof(menuNote), ra_hardcore() ? tr("Again for casual: the game restarts") : tr("Again for hardcore: restarts, no cheats, loads or fast forward"));
 		else if (item == M_RESTART) snprintf(menuNote, sizeof(menuNote), tr("Choose it again to restart: unsaved progress is lost"));
-		else snprintf(menuNote, sizeof(menuNote), tr("Choose it again to close %s: %s"), item == M_EXIT ? "GBA DS" : tr("the game"), tr(lost));
+		else snprintf(menuNote, sizeof(menuNote), tr("Choose it again to close %s: %s"), item == M_EXIT ? "ManandEmu" : tr("the game"), tr(lost));
 		return false;
 	}
 	armedItem = -1;
@@ -6838,7 +7050,7 @@ static enum GameExit game_run_inner(Config* c, const char* rom, bool fromLibrary
 	sun_load();
 	profile_set_rom(emu.gameCode, emu.romCrc); /* (a known colour patch: the profile's colours as it draws them) */
 	{
-		/* WS-1: a GBA DS widescreen patch's marker: the wider picture.
+		/* WS-1: a ManandEmu widescreen patch's marker: the wider picture.
 		 * (GBADS_WIDE=16:9, for writing a patch: that picture on any game,
 		 * to see what it draws past the screen's edges) */
 		EmuWide w;
@@ -6906,7 +7118,9 @@ static enum GameExit game_run_inner(Config* c, const char* rom, bool fromLibrary
 	}
 	ss_textures();
 	tG = trace_since("game load: game textures", tG);
-	unsigned bc = (unsigned) strtoul(cfg->borderColor, NULL, 16);
+	unsigned bc = (unsigned) strtoul(cfg->borderColor[0] == '#' ? cfg->borderColor + 1 : cfg->borderColor, NULL, 16);
+	{ int br = (bc >> 16) & 0xFF, bg = (bc >> 8) & 0xFF, bb = bc & 0xFF;
+	  if (bg > br + 24 && bg > bb + 24) bc = 0x0B0B12u; } /* 0.6.7: green-dominant border_color never paints the frame */
 	borderColor = (SDL_Color) { (bc >> 16) & 0xFF, (bc >> 8) & 0xFF, bc & 0xFF, 255 };
 	overlayMode[0][0] = overlayMode[1][0] = 0;
 	bezelKey[0][0] = bezelKey[1][0] = 0;
@@ -6933,63 +7147,70 @@ static enum GameExit game_run_inner(Config* c, const char* rom, bool fromLibrary
 	page_add(PG_GAME, M_BUG);
 	if (fromLibrary) page_add(PG_GAME, M_LIBRARY);
 	page_add(PG_GAME, M_EXIT);
+	apply_gba_hacks(); /* ManandEmu per-core hacks (keep = untouched) */
 	ui_color_correction(correction_mode()); /* (Display > Color Correction, for this session's pictures) */
 	ui_shader(shader_now());
+	screens_normalize_legacy(); /* once, at load */
+	learning_apply(); /* Third Screen per third_screen/active_screen */
 #define ROW(pg, key) rowKeys[pg][rowN[pg]++] = key
-	if (emu_is_gb(&emu)) ROW(PG_DISPLAY, "gb_size"), ROW(PG_DISPLAY, "gb_scale"), ROW(PG_DISPLAY, "gb_palette"), ROW(PG_DISPLAY, "gb_dual"), ROW(PG_DISPLAY, "gb_border"), ROW(PG_DISPLAY, "gb_correction"), ROW(PG_DISPLAY, "gb_ghosting"), ROW(PG_DISPLAY, "gb_shader"); /* (GB-2) */
-	ROW(PG_DISPLAY, "scale");
-	ROW(PG_DISPLAY, "map_scale");
-	ROW(PG_DISPLAY, "shader");
-	ROW(PG_DISPLAY, "lcd_strength");
-	ROW(PG_DISPLAY, "color_correction");
-	ROW(PG_DISPLAY, "lcd_ghosting");
-	ROW(PG_DISPLAY, "smooth"); /* the scaling filter (issue #89) */
-	if (!emu_is_gb(&emu) && ui_logo_custom(cfg, romPath, emu.gameCode)) ROW(PG_DISPLAY, "custom_logos"); /* the game has the player's own or a scraped logo (GEN-11; a Game Boy game's second screen shows none, GB-3) */
-	if (nScreens >= 2) ROW(PG_SCREENS, "swap");
-	ROW(PG_SCREENS, "single_layout");
-	ROW(PG_SCREENS, "single_size");
-	ROW(PG_SCREENS, "pad_cover");
-	ROW(PG_SCREENS, "screen_match");
-	ROW(PG_SCREENS, "screen_placement");
-	ROW(PG_SCREENS, "overlays");
-	ROW(PG_SCREENS, "overlay_screens");
-	ROW(PG_SCREENS, "@overlay");
-	ROW(PG_SCREENS, "brightness_top");
-	if (nScreens >= 2) ROW(PG_SCREENS, "brightness_bottom");
-	ROW(PG_CONTROLS, "left_stick_dpad");
-	ROW(PG_CONTROLS, "ab_swap");
-	ROW(PG_CONTROLS, "button_right");
-	ROW(PG_CONTROLS, "button_bottom");
-	ROW(PG_CONTROLS, "button_top");
-	ROW(PG_CONTROLS, "button_left");
-	ROW(PG_CONTROLS, "button_l");
-	ROW(PG_CONTROLS, "button_r");
-	ROW(PG_CONTROLS, "button_dpad_up");
-	ROW(PG_CONTROLS, "button_dpad_down");
-	ROW(PG_CONTROLS, "button_dpad_left");
-	ROW(PG_CONTROLS, "button_dpad_right");
-	ROW(PG_CONTROLS, "turbo_rate");
-	ROW(PG_CONTROLS, "rumble_strength");
-	ROW(PG_CONTROLS, "game_boy_player");
-	ROW(PG_CONTROLS, "pause_menu"); /* (last: the rows above keep their places, issue #114) */
-	ROW(PG_SPEED, "show_fps");
-	ROW(PG_SPEED, "match_display");
-	ROW(PG_SPEED, "frame_buffer");
-	ROW(PG_SPEED, "rewind");
-	ROW(PG_SPEED, "rewind_seconds");
-	ROW(PG_SPEED, "fast_forward");
-	ROW(PG_SPEED, "ff_mute");
-	ROW(PG_SPEED, "ff_rewind_signs");
+	/* 0.6.4: Quick Menu rows are exactly the Settings menu's rows, in the
+	 * same order (library.c setPages), changed the same way. The only
+	 * difference: Core Settings shows only the running core (here the
+	 * GB/GBC/GBA core; the NDS player shows melonDS only), while the
+	 * main Settings shows both. Screens flattens its three Settings
+	 * sub-pages in order: General, Second Screen, Learning Screen. */
+	/* Display (Settings order) */
+	ROW(PG_DISPLAY, "scale"); ROW(PG_DISPLAY, "map_scale");
+	ROW(PG_DISPLAY, "gb_size"); ROW(PG_DISPLAY, "gb_scale");
+	ROW(PG_DISPLAY, "gb_palette"); ROW(PG_DISPLAY, "gb_dual");
+	ROW(PG_DISPLAY, "gb_border"); ROW(PG_DISPLAY, "gb_correction");
+	ROW(PG_DISPLAY, "gb_ghosting"); ROW(PG_DISPLAY, "gb_shader");
+	ROW(PG_DISPLAY, "shader"); ROW(PG_DISPLAY, "lcd_strength");
+	ROW(PG_DISPLAY, "color_correction"); ROW(PG_DISPLAY, "lcd_ghosting");
+	ROW(PG_DISPLAY, "smooth"); ROW(PG_DISPLAY, "theme");
+	ROW(PG_DISPLAY, "accent");
+	/* Screens > General */
+	ROW(PG_SCREENS, "single_screen"); ROW(PG_SCREENS, "active_screen");
+	ROW(PG_SCREENS, "third_screen"); ROW(PG_SCREENS, "one_screen");
+	ROW(PG_SCREENS, "swap"); ROW(PG_SCREENS, "single_layout");
+	ROW(PG_SCREENS, "single_size"); ROW(PG_SCREENS, "pad_cover");
+	ROW(PG_SCREENS, "screen_match"); ROW(PG_SCREENS, "screen_placement");
+	ROW(PG_SCREENS, "brightness_top"); ROW(PG_SCREENS, "brightness_bottom");
+	/* Screens > Second Screen */
+	ROW(PG_SCREENS, "map"); ROW(PG_SCREENS, "logo_background");
+	ROW(PG_SCREENS, "map_interval"); ROW(PG_SCREENS, "toggle");
+	ROW(PG_SCREENS, "auto_rotate"); ROW(PG_SCREENS, "toggle_button");
+	ROW(PG_SCREENS, "pinball_live"); ROW(PG_SCREENS, "overlays");
+	ROW(PG_SCREENS, "overlay_screens"); ROW(PG_SCREENS, "bezel_logo");
+	/* Screens > Learning Screen */
+	ROW(PG_SCREENS, "@learn-api"); ROW(PG_SCREENS, "learn_ocr_engine");
+	ROW(PG_SCREENS, "learn_furigana"); ROW(PG_SCREENS, "learn_api_provider");
+	ROW(PG_SCREENS, "learn_api_endpoint"); ROW(PG_SCREENS, "learn_anki_deck");
+	ROW(PG_SCREENS, "learn_history"); ROW(PG_SCREENS, "learn_auto_scan");
+	ROW(PG_SCREENS, "learn_source_lang"); ROW(PG_SCREENS, "learn_api_daily_limit");
+	/* Controls (Settings order) */
+	ROW(PG_CONTROLS, "@map"); ROW(PG_CONTROLS, "@hotkeys-gba");
+	ROW(PG_CONTROLS, "@hotkeys-nds"); ROW(PG_CONTROLS, "touch_overlay");
+	ROW(PG_CONTROLS, "learn_combo_button");
+	ROW(PG_CONTROLS, "left_stick_dpad"); ROW(PG_CONTROLS, "ab_swap");
+	ROW(PG_CONTROLS, "button_right"); ROW(PG_CONTROLS, "button_bottom");
+	ROW(PG_CONTROLS, "button_top"); ROW(PG_CONTROLS, "button_left");
+	ROW(PG_CONTROLS, "button_l"); ROW(PG_CONTROLS, "button_r");
+	ROW(PG_CONTROLS, "button_dpad_up"); ROW(PG_CONTROLS, "button_dpad_down");
+	ROW(PG_CONTROLS, "button_dpad_left"); ROW(PG_CONTROLS, "button_dpad_right");
+	ROW(PG_CONTROLS, "turbo_rate"); ROW(PG_CONTROLS, "rumble_strength");
+	ROW(PG_CONTROLS, "game_boy_player"); ROW(PG_CONTROLS, "pause_menu");
+	/* Speed and sound (Settings order) */
+	ROW(PG_SPEED, "show_fps"); ROW(PG_SPEED, "match_display");
+	ROW(PG_SPEED, "frame_buffer"); ROW(PG_SPEED, "rewind");
+	ROW(PG_SPEED, "rewind_seconds"); ROW(PG_SPEED, "fast_forward");
+	ROW(PG_SPEED, "ff_mute"); ROW(PG_SPEED, "ff_rewind_signs");
+	ROW(PG_SPEED, "audio_latency"); ROW(PG_SPEED, "performance");
 	ROW(PG_SPEED, "cpu_boost");
-	ROW(PG_SPEED, "save_on_quit");
-	ROW(PG_SPEED, "auto_load");
-	ROW(PG_MAP, "map");
-	ROW(PG_MAP, "logo_background");
-	ROW(PG_MAP, "map_interval");
-	ROW(PG_MAP, "toggle");
-	ROW(PG_MAP, "auto_rotate");
-	ROW(PG_MAP, "toggle_button");
-	ROW(PG_MAP, "pinball_live");
+	/* Core Settings: only the running core (GBA Core Settings page) */
+	ROW(PG_CORE, "gba_scaling_hack"); ROW(PG_CORE, "gba_shader_hack");
+	ROW(PG_CORE, "cpu_boost"); ROW(PG_CORE, "game_boy_player");
+	ROW(PG_CORE, "gb_dual"); ROW(PG_CORE, "show_fps");
 #undef ROW
 	set_page(0);
 	slot_pick_newest();
@@ -7020,7 +7241,7 @@ static enum GameExit game_run_inner(Config* c, const char* rom, bool fromLibrary
 		} else if (stateLoadBios == BIOS_REFUSAL_STATE_HAS_BIOS) {
 			ui_osd_long("Not resumed: the automatic state was saved with a GBA BIOS (RetroArch's core had one). To use your own, see Settings > System > GBA BIOS.");
 		} else if (stateLoadBios == BIOS_REFUSAL_CORE_HAS_BIOS) {
-			ui_osd_long("Not resumed: the automatic state was saved without a GBA BIOS, and GBA DS is set to use yours. Switch it off in Settings > System > GBA BIOS.");
+			ui_osd_long("Not resumed: the automatic state was saved without a GBA BIOS, and ManandEmu is set to use yours. Switch it off in Settings > System > GBA BIOS.");
 		}
 	} else {
 		ui_osd("Tap the screen or press HOME for the menu");
@@ -7256,7 +7477,7 @@ static enum GameExit game_run_inner(Config* c, const char* rom, bool fromLibrary
 						} else if (bb == BB_EXIT) {
 							if (!barExitArmed) {
 								barExitArmed = barSince;
-								ui_osd("Tap again to close GBA DS.");
+								ui_osd("Tap again to close ManandEmu.");
 							} else {
 								exitTo = GAME_QUIT_APP;
 								done = true;
@@ -7560,15 +7781,17 @@ static enum GameExit game_run_inner(Config* c, const char* rom, bool fromLibrary
 		bool ffMod = mod && !menuOpen && (rewindHeld || ffHeld);
 		if (ffMod) comboUsed = ffModUsed = true;
 		if (mod && !menuOpen && !ffMod) {
+			int toggleBtnDone = -1; /* HK_TOGGLE+HK_LEARNING on one button: toggle once per press */
 			for (int i = 0; i < HK_COUNT; ++i) {
 				if (hkBtn[i] < 0 || !btn_pressed(hkBtn[i])) continue;
-				if (i == HK_TOGGLE && !cfg->toggle && !ww.dial) continue; /* (off: HOME + its button is as it always was) */
+				if ((i == HK_TOGGLE || i == HK_LEARNING) && hkBtn[i] == toggleBtnDone) continue;
+				if (i == HK_TOGGLE || i == HK_LEARNING) toggleBtnDone = hkBtn[i];
 				comboUsed = true;
 				if (debug) fprintf(stderr, "hotkey: %s\n", hotkeyNames[i]);
 				switch (i) {
 				case HK_QUIT: exitTo = GAME_QUIT_APP, done = true; break;
 				/* (Close game: back to the game list; started straight into a
-				 * game, by a launcher or --rom, there is none: it closes GBA DS) */
+				 * game, by a launcher or --rom, there is none: it closes ManandEmu) */
 				case HK_GAME: exitTo = fromLibrary ? GAME_TO_LIBRARY : GAME_QUIT_APP, done = true; break;
 				/* (the quick state, as the quick bar's buttons) */
 				case HK_SAVE: ui_osd(state_save(gp.quick) ? "State saved." : "Save failed."); break;
@@ -7580,7 +7803,12 @@ static enum GameExit game_run_inner(Config* c, const char* rom, bool fromLibrary
 					break;
 				case HK_BAR: bar_toggle(); break;
 				case HK_SWAP: swap_screens(); break;
-				case HK_TOGGLE: if (ww.dial) ww_switch(); else toggle_press(); break;
+				case HK_SINGLE: toggle_single_screen(); break;
+				case HK_LEARNING:
+				case HK_TOGGLE: /* 0.6.5: unified Toggle Second */
+					if (ww.dial) { ww_switch(); break; }
+					toggle_second_screen();
+					break;
 				/* (on until pressed again; the other one stops) */
 				case HK_REWIND_TOGGLE:
 					if (ra_hardcore()) ui_osd("Rewind isn't available in hardcore mode.");

@@ -82,8 +82,8 @@ void trace_init(void) {
 	else procStartMs = boot_ms();
 	const char* e = getenv("GBADS_TRACE");
 #ifdef __ANDROID__
-	/* on in -dev builds (test APKs) unless GBA DS/trace-off exists; off in
-	 * releases unless GBA DS/trace-on exists (the owner's choice, Dec 1, 2026) */
+	/* on in -dev builds (test APKs) unless ManandEmu/trace-off exists; off in
+	 * releases unless ManandEmu/trace-on exists (the owner's choice, Dec 1, 2026) */
 #ifdef GBADS_VERSION
 	bool devBuild = strstr(GBADS_VERSION, "-dev") != NULL;
 #else
@@ -574,7 +574,7 @@ static void* sampler_main(void* arg) {
 
 /* ---------------------------------------------------------------- memory map
  * What the process's memory is made of (issue #36: on GammaOS's 950 MB more of
- * GBA DS sat in swap than in memory, and its freezes came as the system pushed
+ * ManandEmu sat in swap than in memory, and its freezes came as the system pushed
  * more out): /proc/self/smaps, summed by what each mapping is (a file's base
  * name, an [anon:...] name, the GPU's device), the biggest by resident + swap. */
 typedef struct {
@@ -687,7 +687,7 @@ void trace_memory(const char* why) {
 
 /* How the system keeps (or takes) this app's memory: its memory cgroup's limits and
  * swappiness, the kernel's swap settings, zram, the low-memory killer's properties.
- * GammaOS kept GBA DS at 22-75 MB resident with 280+ MB available system-wide:
+ * GammaOS kept ManandEmu at 22-75 MB resident with 280+ MB available system-wide:
  * a per-app limit or swappiness would show here. */
 static void memcg_files(const char* dir, const char* label) {
 	static const char* const files[] = { "memory.limit_in_bytes", "memory.soft_limit_in_bytes", "memory.memsw.limit_in_bytes",

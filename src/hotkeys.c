@@ -19,8 +19,9 @@ const char* const hotkeyBtnNames[B_COUNT] = { "a", "b", "x", "y", "start", "sele
 #endif
 static const char* const btnTitles[B_COUNT] = { "A", "B", "X", "Y", "Start", "Select", HOME_TITLE, "L1", "R1", "L2", "R2", "L3",
 	                                            N_("Up"), N_("Down"), N_("Left"), N_("Right"), "R3"};
-static const char* const actionTitles[HK_COUNT] = { N_("Close emulator"), N_("Close game"), N_("Quick save state"), N_("Quick load state"), N_("Open quick menu"), N_("Swap screens"),
-                                                    N_("Toggle selected shader"), N_("Turn second screen"), N_("Rewind on/off"), N_("Fast forward on/off")};
+static const char* const actionTitles[HK_COUNT] = { N_("Close emulator (Quit Emulator)"), N_("Close game (Quit Game)"), N_("Quick save state"), N_("Quick load state"), N_("Open quick menu"), "Swap Screen",
+                                                    N_("Toggle selected shader"), N_("Turn second screen (contextual)"), N_("Rewind on/off"), N_("Fast forward on/off"),
+                                                    "Toggle Single / Dual Screen", "Toggle Second (Secondary / Learning)"};
 static const char* const holdTitles[HOLD_COUNT] = { N_("Rewind (hold)"), N_("Fast forward (hold)")};
 
 static int btn_by_name(const char* s) {
@@ -51,12 +52,31 @@ void hotkeys_resolve(const Config* cfg, int* mod, int btn[HK_COUNT], bool log) {
 		if (b == *mod || b == B_HOME) b = -1; /* (HOME is the menu's) */
 		for (int j = 0; j < i && b >= 0; ++j) {
 			if (btn[j] == b) {
-				if (log) fprintf(stderr, "hotkey: %s is already %s's button\n", hotkeyBtnNames[b], hotkeyNames[j]);
-				b = -1;
+				/* 0.6.7: Toggle Second/Single bound over a default (e.g.
+				 * toggle_second=l vs load_state=l) used to be dropped
+				 * silently, so the toggle never fired in-game. The
+				 * screen toggles win; the earlier action loses the button. */
+				if (i == HK_LEARNING || i == HK_SINGLE) {
+					if (log) fprintf(stderr, "hotkey: %s takes %s from %s\n", hotkeyNames[i], hotkeyBtnNames[b], hotkeyNames[j]);
+					btn[j] = -1;
+				} else {
+					if (log) fprintf(stderr, "hotkey: %s is already %s's button\n", hotkeyBtnNames[b], hotkeyNames[j]);
+					b = -1;
+				}
 			}
 		}
 		btn[i] = b;
 	}
+}
+
+void hotkeys_resolve_core(const Config* cfg, int core, int* mod, int btn[HK_COUNT], bool log) {
+	/* per-core profile wins where set (hk_gba_ / hk_nds_), else the shared
+	 * hotkey_* binding: old configs keep working untouched */
+	Config tmp = *cfg;
+	const char (*prof)[8] = core == 1 ? cfg->hkNds : cfg->hkGba;
+	for (int i = 0; i < HK_COUNT; ++i)
+		if (prof[i][0]) snprintf(tmp.hotkeyBtn[i], sizeof(tmp.hotkeyBtn[i]), "%s", prof[i]);
+	hotkeys_resolve(&tmp, mod, btn, log);
 }
 
 void hotkeys_resolve_holds(const Config* cfg, int mod, int hold[HOLD_COUNT], bool log) {
@@ -92,14 +112,15 @@ static const SDL_Color C_GOLD = { 232, 200, 120, 255 };
  * fast forward's held button before their on/off hotkey. It scrolls; Reset
  * and Done sit side by side under it. sel / listen are positions in it (or
  * P_RESET, P_DONE). */
-enum { E_MOD = 0, E_ACT = 1, E_HOLD = 1 + HK_COUNT, N_LIST = 1 + HK_COUNT + HOLD_COUNT };
+enum { E_MOD = 0, E_ACT = 1, E_HOLD = 1 + HK_COUNT, N_LIST = HK_COUNT + HOLD_COUNT }; /* HK_TOGGLE unified into Toggle Second: not listed */
 static const int listOrder[N_LIST] = { E_MOD, E_ACT + HK_QUIT, E_ACT + HK_GAME, E_ACT + HK_SAVE, E_ACT + HK_LOAD, E_ACT + HK_BAR,
-	                                   E_ACT + HK_SWAP, E_ACT + HK_SHADER, E_ACT + HK_TOGGLE, E_HOLD + HOLD_REWIND,
+	                                   E_ACT + HK_SWAP, E_ACT + HK_SINGLE, E_ACT + HK_LEARNING, E_ACT + HK_SHADER, E_HOLD + HOLD_REWIND,
 	                                   E_ACT + HK_REWIND_TOGGLE, E_HOLD + HOLD_FF, E_ACT + HK_FF_TOGGLE };
 enum { P_RESET = N_LIST, P_DONE, N_POS };
 #define LIST_VIS 8 /* rows shown at once */
 
 typedef struct {
+	int core; /* ManandEmu: 0 GB Family, 1 Nintendo DS */
 	int mod, btn[HK_COUNT], hold[HOLD_COUNT];
 	int sel, top;        /* the selected position; the first row shown */
 	int listen;          /* the position waiting for a button, or -1 */
@@ -136,7 +157,7 @@ static void draw(int scr, const View_* v) {
 	SDL_Rect r = screens[scr].rect;
 	float px = ui_px(scr);
 	ui_fill(scr, (SDL_Rect) { 0, 0, r.w, r.h }, C_BG);
-	ui_label(scr, r.w / 2, px * 12, px * 6, "Hotkeys", C_TEXT);
+	ui_label(scr, r.w / 2, px * 12, px * 6, v->core == 1 ? "Hotkeys (Nintendo DS)" : "Hotkeys (GB Family)", C_TEXT);
 	ui_font_text(scr, TF_BODY, r.w / 2, px * 24, px * 4, "In a game, hold the hotkey button and press another", C_DIM, 0);
 	for (int k = 0; k < LIST_VIS + 2; ++k) {
 		int pos = k < LIST_VIS ? v->top + k : P_RESET + k - LIST_VIS;
@@ -270,6 +291,23 @@ static bool assign(View_* v, int pos, int b) {
 
 static void save(Config* cfg, const View_* v) {
 	snprintf(cfg->hotkey, sizeof(cfg->hotkey), "%s", hotkeyBtnNames[v->mod]);
+	/* ManandEmu: the profile edited is kept per-core in prefs.cfg
+	 * (hk_gba_ / hk_nds_); the shared hotkey_* in hotkeys.cfg stays as
+	 * the inherited default for the other core */
+	char (*prof)[8] = v->core == 1 ? cfg->hkNds : cfg->hkGba;
+	for (int i = 0; i < HK_COUNT; ++i)
+		snprintf(prof[i], sizeof(prof[i]), "%s", v->btn[i] >= 0 ? hotkeyBtnNames[v->btn[i]] : "none");
+	{
+		char prefs[1100];
+		snprintf(prefs, sizeof(prefs), "%s/prefs.cfg", cfg->stateDir);
+		const char* kv[HK_COUNT][2];
+		static char keys[HK_COUNT][40];
+		for (int i = 0; i < HK_COUNT; ++i) {
+			snprintf(keys[i], sizeof(keys[i]), "%s_%s", v->core == 1 ? "hk_nds" : "hk_gba", hotkeyNames[i]);
+			kv[i][0] = keys[i], kv[i][1] = prof[i];
+		}
+		config_kv_update(prefs, "# written by gba-ds's menus; overrides gba-ds.cfg", HK_COUNT, kv);
+	}
 	for (int i = 0; i < HK_COUNT; ++i)
 		snprintf(cfg->hotkeyBtn[i], sizeof(cfg->hotkeyBtn[i]), "%s", v->btn[i] >= 0 ? hotkeyBtnNames[v->btn[i]] : "none");
 	for (int i = 0; i < HOLD_COUNT; ++i)
@@ -292,12 +330,14 @@ static void save(Config* cfg, const View_* v) {
 }
 
 static void resolve_all(const Config* cfg, View_* v) {
-	hotkeys_resolve(cfg, &v->mod, v->btn, false);
+	hotkeys_resolve_core(cfg, v->core, &v->mod, v->btn, false);
 	hotkeys_resolve_holds(cfg, v->mod, v->hold, false);
 }
 
-void hotkeys_run(Config* cfg) {
+void hotkeys_run(Config* cfg) { hotkeys_run_core(cfg, 0); }
+void hotkeys_run_core(Config* cfg, int core) {
 	View_ v = { 0 };
+	v.core = core;
 	resolve_all(cfg, &v);
 	View_ start = v;
 	v.listen = -1;

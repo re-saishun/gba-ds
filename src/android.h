@@ -30,6 +30,15 @@ void android_config_defaults(Config* cfg);
 /* Opens Android's folder picker (the activity goes to the background while
  * it's up). False if it couldn't. The answer comes later: */
 bool android_pick_folder(void);
+/* ManandEmu: run a Nintendo DS game in the melonDS player activity and
+ * wait for it to finish (the library is behind it). False if it couldn't
+ * start. The touch overlay is shown only while a GBA game runs. */
+bool android_run_nds(const char* romPath);
+void android_touch_overlay(bool inGame, const char* mode); /* auto | on | off */
+/* ManandEmu 0.6.0 Learning Screen (Third Screen): Java panel over the game.
+ * mode: off | second | split | full. Setup opens API key/limit dialog. */
+void android_learning_panel(bool show, const char* mode);
+void android_learn_setup(void);
 /* 1: a folder was picked (its path in out), -1: cancelled, 0: no answer yet. */
 int android_take_picked_folder(char* out, size_t size);
 

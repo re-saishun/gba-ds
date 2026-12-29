@@ -67,8 +67,221 @@ public class GbaDsActivity extends SDLActivity {
      * Back key instead, which the native side reads as HOME (ui.c). A pad with
      * only one of the two keeps SDL's way.
      */
+    /* ---- ManandEmu Learning combo (learn_combo_button, default L1) ----
+     * Panel visible + combo held: D-pad/A/B drive the Learning Screen
+     * (handleComboKey) and never reach the game; the combo itself is
+     * swallowed. Combo tapped alone is replayed to the game as a short
+     * pulse, so L still works.
+     * 0.6.7: a hotkey chord is never eaten. While the hotkey button
+     * (prefs "hotkey", default Back/Home) is held, a button bound to a
+     * hotkey action (hk_gba_* / hotkey_*, esp. toggle_second and
+     * toggle_single_screen) passes straight to native even if it is
+     * the combo button or a panel key -- previously L1 was swallowed
+     * here, so Toggle Second/Single did nothing in-game while Learning
+     * was open (only the Quick Menu worked), and the release pulse
+     * could re-trigger it. Pressing the hotkey button while the combo
+     * is already held likewise replays the combo to native at once. */
+    private boolean learnComboHeld;
+    private boolean learnComboUsed;
+    private boolean learnComboNative; /* combo replayed to native: its UP passes too, no pulse */
+    private int learnComboKeyCode = KeyEvent.KEYCODE_BUTTON_L1;
+    private boolean hotkeyModHeld;
+    private int hotkeyModCache = -1;
+    private long hotkeyCacheAt;
+    private final java.util.HashSet<Integer> hotkeyActionCache = new java.util.HashSet<>();
+    private final java.util.HashSet<Integer> hotkeyNativeKeys = new java.util.HashSet<>();
+
+    private String pref(String key, String def) {
+        try {
+            return new id.manandemu.app.LearnStore(this).get(key, def)
+                    .trim().toLowerCase(java.util.Locale.ROOT);
+        } catch (Exception ignored) { return def; }
+    }
+
+    private int readLearnComboKey() {
+        switch (pref("learn_combo_button", "l1")) {
+            case "r1": return KeyEvent.KEYCODE_BUTTON_R1;
+            case "l2": return KeyEvent.KEYCODE_BUTTON_L2;
+            case "r2": return KeyEvent.KEYCODE_BUTTON_R2;
+            case "select": return KeyEvent.KEYCODE_BUTTON_SELECT;
+            case "start": return KeyEvent.KEYCODE_BUTTON_START;
+            default: return KeyEvent.KEYCODE_BUTTON_L1;
+        }
+    }
+
+    /* prefs button name (hotkeys.c) -> Android keycode, -1 if none */
+    private static int buttonKeyCode(String v) {
+        switch (v) {
+            case "a": return KeyEvent.KEYCODE_BUTTON_A;
+            case "b": return KeyEvent.KEYCODE_BUTTON_B;
+            case "x": return KeyEvent.KEYCODE_BUTTON_X;
+            case "y": return KeyEvent.KEYCODE_BUTTON_Y;
+            case "start": return KeyEvent.KEYCODE_BUTTON_START;
+            case "select": return KeyEvent.KEYCODE_BUTTON_SELECT;
+            case "l": case "l1": return KeyEvent.KEYCODE_BUTTON_L1;
+            case "r": case "r1": return KeyEvent.KEYCODE_BUTTON_R1;
+            case "l2": return KeyEvent.KEYCODE_BUTTON_L2;
+            case "r2": return KeyEvent.KEYCODE_BUTTON_R2;
+            case "l3": return KeyEvent.KEYCODE_BUTTON_THUMBL;
+            case "r3": return KeyEvent.KEYCODE_BUTTON_THUMBR;
+            case "up": return KeyEvent.KEYCODE_DPAD_UP;
+            case "down": return KeyEvent.KEYCODE_DPAD_DOWN;
+            case "left": return KeyEvent.KEYCODE_DPAD_LEFT;
+            case "right": return KeyEvent.KEYCODE_DPAD_RIGHT;
+            default: return -1;
+        }
+    }
+
+    private int hotkeyModKeyCode() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (hotkeyModCache >= 0 && now - hotkeyCacheAt < 2000) return hotkeyModCache;
+        hotkeyCacheAt = now;
+        hotkeyActionCache.clear();
+        switch (pref("hotkey", "home")) {
+            case "select": case "back": return hotkeyModCache = KeyEvent.KEYCODE_BUTTON_SELECT;
+            case "start": return hotkeyModCache = KeyEvent.KEYCODE_BUTTON_START;
+            case "l3": return hotkeyModCache = KeyEvent.KEYCODE_BUTTON_THUMBL;
+            case "r3": return hotkeyModCache = KeyEvent.KEYCODE_BUTTON_THUMBR;
+            default: return hotkeyModCache = KeyEvent.KEYCODE_BACK; /* HOME on Android */
+        }
+    }
+
+    /* Bound to a hotkey action? Per-core hk_gba_* wins over hotkey_*.
+     * Defaults (config.c) only matter for the actions that have one. */
+    private boolean isHotkeyActionKey(int key) {
+        if (!hotkeyActionCache.isEmpty()) return hotkeyActionCache.contains(key);
+        String[][] acts = {
+            {"toggle_second", "none"}, {"toggle_single_screen", "none"},
+            {"learning_screen", "none"}, {"toggle", "a"}, {"swap_screen", "up"},
+            {"quick_menu", "x"}, {"save_state", "r"}, {"load_state", "l"},
+            {"shader", "down"}, {"close_game", "b"}, {"quit", "start"},
+            {"rewind_toggle", "none"}, {"fast_forward_toggle", "none"}};
+        for (String[] a : acts) {
+            String v = pref("hk_gba_" + a[0], "");
+            if (v.isEmpty()) v = pref("hotkey_" + a[0], a[1]);
+            int kc = buttonKeyCode(v);
+            if (kc >= 0) hotkeyActionCache.add(kc);
+        }
+        return hotkeyActionCache.contains(key);
+    }
+
+    private static boolean isLearnPanelKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_BUTTON_B:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isDpadKey(int keyCode) {
+        return keyCode >= KeyEvent.KEYCODE_DPAD_UP && keyCode <= KeyEvent.KEYCODE_DPAD_RIGHT;
+    }
+
+    /** True when the event was consumed by the Learning combo. */
+    private boolean handleLearnCombo(KeyEvent event) {
+        int key = event.getKeyCode();
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        boolean up = event.getAction() == KeyEvent.ACTION_UP;
+        boolean panelVisible = learningPanel != null && learningPanel.isPanelVisible();
+        if (!panelVisible && !learnComboHeld && !hotkeyModHeld) return false;
+        /* Track the hotkey button (observed, never consumed here). If it
+         * lands while the combo is held and the combo is a hotkey action
+         * button, hand the combo to native now so the chord registers. */
+        if (key == hotkeyModKeyCode()) {
+            if (down && event.getRepeatCount() == 0) {
+                hotkeyModHeld = true;
+                if (learnComboHeld && !learnComboNative
+                        && isHotkeyActionKey(learnComboKeyCode)) {
+                    learnComboNative = true;
+                    learnComboUsed = true; /* no release pulse */
+                    SDLActivity.onNativeKeyDown(learnComboKeyCode);
+                }
+            } else if (up) hotkeyModHeld = false;
+            if (!learnComboHeld && !(panelVisible && down && key == readLearnComboKey())) return false;
+            /* hotkey button == combo button: fall through to combo logic */
+        }
+        /* A hotkey chord in progress: action buttons are native's, even
+         * the combo button / panel keys. Their UPs pass too. */
+        if (hotkeyNativeKeys.contains(key)) {
+            if (up) hotkeyNativeKeys.remove(key);
+            return false;
+        }
+        if (hotkeyModHeld && down && event.getRepeatCount() == 0
+                && key != hotkeyModKeyCode() && isHotkeyActionKey(key)) {
+            hotkeyNativeKeys.add(key);
+            if (key == learnComboKeyCode) learnComboNative = true;
+            return false;
+        }
+        if (!learnComboHeld) {
+            // Only a possible combo button needs the prefs.cfg read.
+            switch (key) {
+                case KeyEvent.KEYCODE_BUTTON_L1: case KeyEvent.KEYCODE_BUTTON_R1:
+                case KeyEvent.KEYCODE_BUTTON_L2: case KeyEvent.KEYCODE_BUTTON_R2:
+                case KeyEvent.KEYCODE_BUTTON_SELECT: case KeyEvent.KEYCODE_BUTTON_START:
+                    break;
+                default:
+                    return false;
+            }
+        }
+        int combo = learnComboHeld ? learnComboKeyCode : readLearnComboKey();
+        if (key == combo) {
+            if (down) {
+                if (event.getRepeatCount() == 0 && !learnComboHeld) {
+                    learnComboHeld = true;
+                    learnComboUsed = false;
+                    learnComboNative = false;
+                    learnComboKeyCode = key;
+                    // Release any panel key the game may still hold, so
+                    // diverting input cannot leave it stuck down.
+                    for (int k : new int[]{KeyEvent.KEYCODE_DPAD_LEFT,
+                            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP,
+                            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_BUTTON_A,
+                            KeyEvent.KEYCODE_BUTTON_B}) {
+                        SDLActivity.onNativeKeyUp(k);
+                    }
+                }
+                return true;
+            }
+            if (up) {
+                boolean pulse = learnComboHeld && !learnComboUsed && !learnComboNative;
+                boolean nativeUp = learnComboNative;
+                learnComboHeld = false;
+                learnComboNative = false;
+                if (nativeUp) return false; /* native saw the DOWN: it gets the UP */
+                if (pulse) {
+                    // Tap alone: give the button to the game as a pulse
+                    // (~80 ms, several frames, so polling cannot miss it).
+                    final int k = key;
+                    SDLActivity.onNativeKeyDown(k);
+                    new Handler(Looper.getMainLooper()).postDelayed(
+                            () -> SDLActivity.onNativeKeyUp(k), 80);
+                }
+                return true;
+            }
+            return true;
+        }
+        if (learnComboHeld && panelVisible && isLearnPanelKey(key)) {
+            if (down) {
+                learnComboUsed = true;
+                /* Up/Down (and Left/Right) repeat while held so the
+                 * highlight keeps moving; A/B fire once per press. */
+                if (event.getRepeatCount() == 0 || isDpadKey(key))
+                    learningPanel.handleComboKey(key);
+            }
+            return true; /* down, repeats and up: never the game's */
+        }
+        return false;
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (handleLearnCombo(event)) return true;
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && padHasBackAndSelect(event)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK);
@@ -121,6 +334,8 @@ public class GbaDsActivity extends SDLActivity {
         super.onCreate(state);
         tSuper = Trace.since(this, "SDLActivity.onCreate (loads libSDL2.so and libmain.so, makes the surface; the native thread starts when the surface is ready)", tSuper);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        FloatingControls.install(this); /* ManandEmu touch overlay */
+        installLearningPanel(); /* ManandEmu Third Screen */
         LauncherActivity.launchLog(this, mBrokenLibraries ? "native libraries didn't load (SDL shows why)" : "native libraries loaded");
         if (!mBrokenLibraries) {
             openSecondScreen();
@@ -307,6 +522,9 @@ public class GbaDsActivity extends SDLActivity {
      * place first (nativeRelayout) and loads it on the way back in, whatever
      * Save on quit and Auto-load say. */
     static native void nativeRelayout();
+
+    /** ManandEmu 0.6.3: last raw Primary frame (ARGB) for OCR; w<<16|h or 0. */
+    static native int nativeCaptureFrame(int[] out);
 
     private final Handler displayHandler = new Handler(Looper.getMainLooper());
     private DisplayManager.DisplayListener displayListener;
@@ -562,7 +780,7 @@ public class GbaDsActivity extends SDLActivity {
             final boolean[] answered = { false };
             AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("RetroAchievements")
-                    .setMessage("Sign in with your retroachievements.org account. GBA DS keeps a sign-in token, not your password.")
+                    .setMessage("Sign in with your retroachievements.org account. ManandEmu keeps a sign-in token, not your password.")
                     .setView(box)
                     .setPositiveButton("Sign in", (dialog, which) -> {
                         answered[0] = true;
@@ -582,6 +800,228 @@ public class GbaDsActivity extends SDLActivity {
     }
 
     /** Called by the native side (game thread): opens Android's folder picker. */
+    /** ManandEmu: a DS game from the unified library runs in the melonDS
+     * player activity; native waits for nativeNdsFinished. */
+    /* 0.6.2: PlayerActivity runs in its own :nds process, so a native
+     * melonDS crash cannot take the frontend down with it. It reports
+     * back by broadcast; a monitor thread watches the :nds process and
+     * releases the native wait (with the crash-log tail) if it dies. */
+    public static final String ACTION_NDS_FINISHED = "id.manandemu.app.NDS_FINISHED";
+    private BroadcastReceiver ndsReceiver;
+    private volatile boolean ndsDone;
+
+    public boolean launchNds(final String path) {
+        id.manandemu.app.NdsLog.stage(this, "launchNds: " + path);
+        runOnUiThread(() -> {
+            try {
+                ndsDone = false;
+                if (ndsReceiver == null) {
+                    ndsReceiver = new BroadcastReceiver() {
+                        @Override public void onReceive(Context c, Intent i) {
+                            finishNdsWait("broadcast selesai");
+                            if (i.getBooleanExtra("quit", false)) {
+                                finishAffinity();
+                                new Handler(Looper.getMainLooper()).postDelayed(
+                                        () -> android.os.Process.killProcess(
+                                                android.os.Process.myPid()), 400);
+                            }
+                        }
+                    };
+                    IntentFilter f = new IntentFilter(ACTION_NDS_FINISHED);
+                    if (Build.VERSION.SDK_INT >= 33)
+                        registerReceiver(ndsReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+                    else registerReceiver(ndsReceiver, f);
+                }
+                Intent i = new Intent();
+                i.setClassName(getPackageName(), "id.manandemu.app.PlayerActivity");
+                i.putExtra("system", "nds");
+                i.putExtra("game_path", path);
+                startActivity(i);
+                id.manandemu.app.NdsLog.stage(this, "launchNds: PlayerActivity started (:nds process)");
+                watchNdsProcess();
+            } catch (Throwable t) {
+                Log.e(TAG, "launchNds failed: " + t);
+                id.manandemu.app.NdsLog.stage(this, "launchNds FAILED: " + t);
+                android.widget.Toast.makeText(this,
+                        "Game NDS gagal dibuka: " + t.getMessage(),
+                        android.widget.Toast.LENGTH_LONG).show();
+                finishNdsWait("launch gagal");
+            }
+        });
+        return true;
+    }
+
+    private synchronized void finishNdsWait(String why) {
+        if (ndsDone) return;
+        ndsDone = true;
+        id.manandemu.app.NdsLog.stage(this, "NDS selesai: " + why);
+        try { nativeNdsFinished(); } catch (Throwable ignored) {}
+    }
+
+    private void watchNdsProcess() {
+        new Thread(() -> {
+            // Give the :nds process time to appear, then watch it.
+            boolean seen = false;
+            for (int i = 0; i < 600 && !ndsDone; i++) {
+                boolean alive = false;
+                try {
+                    android.app.ActivityManager am = (android.app.ActivityManager)
+                            getSystemService(Context.ACTIVITY_SERVICE);
+                    java.util.List<android.app.ActivityManager.RunningAppProcessInfo> ps =
+                            am.getRunningAppProcesses();
+                    if (ps != null) for (android.app.ActivityManager.RunningAppProcessInfo pi : ps)
+                        if (pi.processName != null && pi.processName.endsWith(":nds")) alive = true;
+                } catch (Throwable ignored) {}
+                if (alive) seen = true;
+                else if (seen) {
+                    // :nds died without its finished broadcast: native crash.
+                    runOnUiThread(() -> {
+                        if (ndsDone) return;
+                        String tail = id.manandemu.app.NdsLog.tail(this, 4000);
+                        showNdsCrashDialog(tail);
+                        finishNdsWait("proses :nds mati (crash)");
+                    });
+                    return;
+                }
+                try { Thread.sleep(500); } catch (InterruptedException e) { return; }
+            }
+            if (!ndsDone && !seen) {
+                runOnUiThread(() -> {
+                    android.widget.Toast.makeText(this,
+                            "Proses NDS tidak muncul; lihat GBA DS/nds_crash.log",
+                            android.widget.Toast.LENGTH_LONG).show();
+                    finishNdsWait("proses :nds tidak muncul");
+                });
+            }
+        }, "manandemu-nds-watch").start();
+    }
+
+
+    /** 0.6.4: retro crash popup (pixel border, monospace, dark theme)
+     * with one-tap Copy Log. */
+    private void showNdsCrashDialog(final String tail) {
+        float d = getResources().getDisplayMetrics().density;
+        java.util.function.IntFunction<Integer> dp = v -> (int) (v * d);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp.apply(14), dp.apply(12), dp.apply(14), dp.apply(12));
+        android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xFF121526);
+        bg.setStroke(dp.apply(3), 0xFF4A5282);
+        bg.setCornerRadius(0); // firm pixel corners
+        box.setBackground(bg);
+        android.widget.TextView title = new android.widget.TextView(this);
+        title.setText("■ GAME NDS BERHENTI");
+        title.setTypeface(android.graphics.Typeface.MONOSPACE,
+                android.graphics.Typeface.BOLD);
+        title.setTextColor(0xFFFFE28A);
+        title.setTextSize(15);
+        box.addView(title);
+        android.widget.TextView sub = new android.widget.TextView(this);
+        sub.setText("Crash terisolasi — ManandEmu tetap jalan.\n"
+                + "Tahap terakhir di GBA DS/nds_crash.log:");
+        sub.setTypeface(android.graphics.Typeface.MONOSPACE);
+        sub.setTextColor(0xFFB8B8CC);
+        sub.setTextSize(11);
+        sub.setPadding(0, dp.apply(6), 0, dp.apply(8));
+        box.addView(sub);
+        android.widget.TextView log = new android.widget.TextView(this);
+        log.setText(tail);
+        log.setTypeface(android.graphics.Typeface.MONOSPACE);
+        log.setTextColor(0xFFE8E8F4);
+        log.setTextSize(10);
+        log.setBackgroundColor(0xFF0D101D);
+        log.setPadding(dp.apply(8), dp.apply(8), dp.apply(8), dp.apply(8));
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(log);
+        box.addView(scroll, new LinearLayout.LayoutParams(-1, dp.apply(220)));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp.apply(10), 0, 0);
+        android.widget.Button copy = new android.widget.Button(this);
+        copy.setText("[ COPY LOG ]");
+        android.widget.Button back = new android.widget.Button(this);
+        back.setText("[ KEMBALI KE LIBRARY ]");
+        for (android.widget.Button b : new android.widget.Button[]{copy, back}) {
+            b.setTypeface(android.graphics.Typeface.MONOSPACE,
+                    android.graphics.Typeface.BOLD);
+            b.setTextColor(0xFFE8E8F4);
+            b.setTextSize(12);
+            android.graphics.drawable.GradientDrawable bd =
+                    new android.graphics.drawable.GradientDrawable();
+            bd.setColor(0xFF1E2238);
+            bd.setStroke(dp.apply(2), 0xFF6C5CE7);
+            bd.setCornerRadius(0);
+            b.setBackground(bd);
+        }
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, -2, 1.4f);
+        blp.leftMargin = dp.apply(8);
+        row.addView(back, blp);
+        box.addView(row);
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        copy.setOnClickListener(v -> {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(
+                    android.content.ClipData.newPlainText("ManandEmu nds_crash.log", tail));
+            android.widget.Toast.makeText(this, "Log tersalin ke clipboard",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        });
+        back.setOnClickListener(v -> dlg.dismiss());
+        dlg.show();
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(0xFF0D101D));
+    }
+
+    public static native void nativeNdsFinished();
+
+    /** ManandEmu touch buttons: in-game only (never over the frontend). */
+    public void setTouchOverlay(final boolean inGame, final String mode) {
+        runOnUiThread(() -> FloatingControls.setVisible(this, inGame, mode));
+    }
+
+    /* ---- ManandEmu 0.6.0 Learning Screen (Third Screen) ---- */
+    private id.manandemu.app.LearningPanel learningPanel;
+
+    private void installLearningPanel() {
+        if (learningPanel != null) return;
+        learningPanel = new id.manandemu.app.LearningPanel(this, cb -> {
+            // 0.6.3: raw core framebuffer (240x160 / 160x144), never
+            // PixelCopy of the GL window (that returned black frames).
+            int[] px = new int[240 * 160];
+            int dim = 0;
+            try { dim = nativeCaptureFrame(px); } catch (Throwable t) { dim = 0; }
+            if (dim == 0) { cb.onBitmap(null); return; }
+            int w = dim >> 16, h = dim & 0xFFFF;
+            cb.onBitmap(android.graphics.Bitmap.createBitmap(px, w, h,
+                    android.graphics.Bitmap.Config.ARGB_8888));
+        });
+        addContentView(learningPanel, new android.widget.FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /** Called by native (game thread) when the 3-screen state changes. */
+    public void setLearningPanel(final boolean show, final String mode) {
+        runOnUiThread(() -> {
+            installLearningPanel();
+            if (show) learningPanel.showPanel(mode);
+            else {
+                learnComboUsed = true; /* panel closed under a held combo: no release pulse */
+                learningPanel.hidePanel();
+            }
+        });
+    }
+
+    /** Settings > Screens > Learning Screen > API key row (native). */
+    public void showLearnSetup() {
+        runOnUiThread(() -> {
+            installLearningPanel();
+            learningPanel.showSetup();
+        });
+    }
+
     public void pickRomFolder() {
         runOnUiThread(() -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);

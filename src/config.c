@@ -11,9 +11,18 @@
 
 const char* const filterNames[FILTER_COUNT] = { "0", "1", "scale2x", "scale4x", "hq2x", "mmpx", "xbr-lv2", "xbr-lv3", "omniscale" }; /* gba-ds.cfg's "smooth" */
 const char* const shaderNames[SH_COUNT] = { N_("off"), "grid", "scanlines", "soft", "subpixels-light", "subpixels", "subpixels-strong" };
-const char* const hotkeyNames[HK_COUNT] = { "quit", "close_game", "save_state", "load_state", "quick_menu", "swap_screens", "shader", "toggle",
-	                                          "rewind_toggle", "fast_forward_toggle" };
-static const char* const hotkeyDefaults[HK_COUNT] = { "start", "b", "r", "l", "x", "up", "down", "a", "none", "none" };
+const char* const hotkeyNames[HK_COUNT] = { "quit", "close_game", "save_state", "load_state", "quick_menu", "swap_screen", "shader", "toggle",
+	                                          "rewind_toggle", "fast_forward_toggle", "toggle_single_screen", "toggle_second" };
+static const char* const hotkeyDefaults[HK_COUNT] = { "start", "b", "r", "l", "x", "up", "down", "a", "none", "none", "none", "none" };
+/* ManandEmu 0.6.0 action aliases (spec names) -> HK_* */
+static int hotkey_alias(const char* n) {
+	if (!strcmp(n, "quit_game")) return HK_GAME;
+	if (!strcmp(n, "quit_emu")) return HK_QUIT;
+	if (!strcmp(n, "swap_screens")) return HK_SWAP; /* pre-0.6.5 name */
+	if (!strcmp(n, "learning_screen") || !strcmp(n, "turn_second_screen")) return HK_LEARNING; /* unified into toggle_second */
+	for (int i = 0; i < HK_COUNT; ++i) if (!strcmp(n, hotkeyNames[i])) return i;
+	return -1;
+}
 const char* const holdNames[HOLD_COUNT] = { "rewind_button", "fast_forward_button" };
 static const char* const holdDefaults[HOLD_COUNT] = { "l2", "r2" };
 
@@ -22,8 +31,8 @@ void config_defaults(Config* c) {
 	strcpy(c->layout, "auto");
 	strcpy(c->saveExt, "sav");
 	strcpy(c->stateFolder, "gbads");
-	strcpy(c->scale, "integer");
-	strcpy(c->mapScale, "integer");
+	strcpy(c->scale, "fit"); /* 0.6.5: maximize the screen boxes by default */
+	strcpy(c->mapScale, "fit");
 	strcpy(c->accent, "purple");
 	strcpy(c->hotkey, "home");
 	for (int i = 0; i < HK_COUNT; ++i) strcpy(c->hotkeyBtn[i], hotkeyDefaults[i]);
@@ -102,7 +111,36 @@ void config_defaults(Config* c) {
 	c->autoLoad = true;
 	c->barHint = true;
 	c->updateCheck = true;
-	c->showAll = false;
+	c->showAll = true; /* 0.6.5: every game listed by default */
+	strcpy(c->ndsLayout, "side");
+	c->ndsControls = true;
+	c->ndsOpacity = 75;
+	strcpy(c->ndsFolder, "/storage/emulated/0/ROMs/nds");
+	strcpy(c->ndsCore, "melonDS");
+	c->ndsThreaded = false;
+	c->ndsJit = true;
+	strcpy(c->touchOverlay, "auto");
+	strcpy(c->learnOcr, "gemini_flash");
+	strcpy(c->learnApi, "off");
+	c->learnEndpoint[0] = 0;
+	c->learnApiKey[0] = 0;
+	strcpy(c->learnAnkiDeck, "ManandEmu");
+	strcpy(c->learnCombo, "l1");
+	c->learnHistory = true;
+	c->learnFurigana = true;
+	c->singleScreen = false;
+	strcpy(c->thirdScreen, "off"); /* opt-in: no panel over games by default */
+	c->activeScreen = 0;
+	strcpy(c->gbaScalingHack, "keep");
+	strcpy(c->ndsScalingHack, "1x");
+	strcpy(c->gbaShaderHack, "keep");
+	strcpy(c->ndsShaderHack, "none");
+	c->learnDailyLimit = 100;
+	c->learnDailyCount = 0;
+	c->learnLastUsed[0] = 0;
+	c->learnAutoScan = false;
+	strcpy(c->learnSourceLang, "ja");
+	c->learnRoiX = 0.05f; c->learnRoiY = 0.62f; c->learnRoiW = 0.90f; c->learnRoiH = 0.33f;
 	c->nameTags = false;
 	strcpy(c->raMode, "auto");
 	strcpy(c->raSystemCfg, "/storage/.config/system/configs/system.cfg");
@@ -113,7 +151,7 @@ void config_defaults(Config* c) {
 	c->brightTop = c->brightBottom = 100;
 	c->lcdStrength = 35;
 	strcpy(c->gbSize, "gba");
-	strcpy(c->gbScale, "integer");
+	strcpy(c->gbScale, "fit");
 	strcpy(c->gbPalette, "own");
 	strcpy(c->gbCorrection, "same");
 	strcpy(c->gbGhosting, "same");
@@ -303,8 +341,8 @@ static bool set_option(Config* c, const char* key, const char* val) {
 	STR("hotkey", hotkey)
 	if (!strcmp(key, "hotkey_fps")) return true; /* (a test build's: the quick menu has the FPS counter) */
 	if (!strncmp(key, "hotkey_", 7)) {
-		for (int i = 0; i < HK_COUNT; ++i) {
-			if (strcmp(key + 7, hotkeyNames[i])) continue;
+		int i = hotkey_alias(key + 7);
+		if (i >= 0) {
 			snprintf(c->hotkeyBtn[i], sizeof(c->hotkeyBtn[i]), "%s", val);
 			for (char* p = c->hotkeyBtn[i]; *p; ++p) *p = (char) tolower((unsigned char) *p);
 			return true;
@@ -422,6 +460,60 @@ static bool set_option(Config* c, const char* key, const char* val) {
 	STR("load_state", loadState)
 	INT("quit_after", quitAfter)
 	STR("es_config_dir", esConfigDir)
+	STR("nds_layout", ndsLayout)
+	BOOL("nds_controls", ndsControls)
+	INT("nds_opacity", ndsOpacity)
+	STR("nds_folder", ndsFolder)
+	STR("nds_dir", ndsFolder)
+	STR("nds_core", ndsCore)
+	BOOL("nds_threaded", ndsThreaded)
+	BOOL("nds_jit", ndsJit)
+	STR("touch_overlay", touchOverlay)
+	STR("learn_ocr", learnOcr)
+	STR("learn_ocr_engine", learnOcr)
+	STR("learn_api", learnApi)
+	STR("learn_api_provider", learnApi)
+	STR("learn_endpoint", learnEndpoint)
+	STR("learn_api_endpoint", learnEndpoint)
+	STR("learn_api_key", learnApiKey)
+	STR("learn_anki_deck", learnAnkiDeck)
+	if (!strcmp(key, "learn_combo_button")) {
+		snprintf(c->learnCombo, sizeof(c->learnCombo), "%s", val);
+		for (char* p = c->learnCombo; *p; ++p) *p = (char) tolower((unsigned char) *p);
+		return true;
+	}
+	BOOL("learn_history", learnHistory)
+	BOOL("learn_furigana", learnFurigana)
+	BOOL("single_screen", singleScreen)
+	STR("third_screen", thirdScreen)
+	INT("active_screen", activeScreen)
+	STR("gba_scaling_hack", gbaScalingHack)
+	STR("nds_scaling_hack", ndsScalingHack)
+	STR("gba_shader_hack", gbaShaderHack)
+	STR("nds_shader_hack", ndsShaderHack)
+	INT("learn_api_daily_limit", learnDailyLimit)
+	INT("learn_api_daily_count", learnDailyCount)
+	STR("learn_api_last_used", learnLastUsed)
+	BOOL("learn_auto_scan", learnAutoScan)
+	STR("learn_source_lang", learnSourceLang)
+	if (!strncmp(key, "learn_roi_", 10)) {
+		float v = (float) atof(val);
+		if (v < 0) v = 0; if (v > 1) v = 1;
+		if (!strcmp(key, "learn_roi_x")) c->learnRoiX = v;
+		else if (!strcmp(key, "learn_roi_y")) c->learnRoiY = v;
+		else if (!strcmp(key, "learn_roi_w")) c->learnRoiW = v;
+		else if (!strcmp(key, "learn_roi_h")) c->learnRoiH = v;
+		else return false;
+		return true;
+	}
+	if (!strncmp(key, "hk_gba_", 7) || !strncmp(key, "hk_nds_", 7)) {
+		int a = hotkey_alias(key + 7);
+		if (a < 0) return false;
+		char* dst = key[3] == 'g' ? c->hkGba[a] : c->hkNds[a];
+		snprintf(dst, 8, "%s", val);
+		for (char* q = dst; *q; ++q) *q = (char) tolower((unsigned char) *q);
+		return true;
+	}
 	STR("library_view", libraryView)
 	STR("library_sort", librarySort)
 	STR("input_script", inputScript)
@@ -495,6 +587,26 @@ static int load_file(Config* c, const char* path, bool game) {
 		}
 	}
 	fclose(f);
+	/* Legacy 0.6.0 migration, once at load (never in apply paths, or
+	 * Toggle Second off would be forced back on): active_screen=2 meant
+	 * Learning in the Secondary slot; third_screen=split likewise. */
+	if (c->activeScreen == 2) { c->activeScreen = 0; strcpy(c->thirdScreen, "second"); }
+	if (c->activeScreen < 0 || c->activeScreen > 1) c->activeScreen = 0;
+	if (!strcmp(c->thirdScreen, "split")) strcpy(c->thirdScreen, "second");
+	/* 0.6.7 migration: green-dominant border/bezel colours saved in prefs
+	 * painted the thin green frame round the whole display (bezel outer
+	 * fills the margins, border_color fills behind the second screen).
+	 * Reset them to the neutral defaults; persisted on the next save. */
+	{
+		struct { char* f; const char* def; } cols[3] = {
+			{ c->borderColor, "000000" }, { c->bezelInner, "1A1A1A" }, { c->bezelOuter, "102060" } };
+		for (int i = 0; i < 3; ++i) {
+			const char* h = cols[i].f[0] == '#' ? cols[i].f + 1 : cols[i].f;
+			unsigned v = (unsigned) strtoul(h, NULL, 16);
+			int r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+			if (g > r + 24 && g > b + 24) strcpy(cols[i].f, cols[i].def);
+		}
+	}
 	return applied;
 }
 
@@ -547,7 +659,7 @@ bool config_set(Config* c, const char* key, const char* val) {
 
 void config_usage(const char* argv0) {
 	fprintf(stderr,
-	        "GBA DS " GBADS_VERSION "\n"
+	        "ManandEmu " GBADS_VERSION "\n"
 	        "usage: %s [options] [game.gba]\n"
 	        "\n"
 	        "Without a game, opens the game library (games found in --rom-dir).\n"
@@ -591,7 +703,7 @@ void config_usage(const char* argv0) {
 	        "  --ff-speed=N|max       fast-forward multiplier (3)\n"
 	        "  --save-dir=DIR         battery saves (next to the ROM)\n"
 	        "  --state-dir=DIR        save states and thumbnails (<data folder>/states)\n"
-	        "  --data-dir=DIR         GBA DS's data folder: states, cheats, overlays, logos...\n"
+	        "  --data-dir=DIR         ManandEmu's data folder: states, cheats, overlays, logos...\n"
 	        "                         (the app's folder; best set in data-folder.cfg there)\n"
 	        "\n"
 	        "Testing: --load-state=FILE --quit-after=TICKS --input-script=FILE\n"
@@ -657,6 +769,21 @@ static const SettingChoice chLatency[] = { { "32", "32 ms", 32 }, { "64", "64 ms
 static const SettingChoice chPerf[] = { { "system", "Let the System Decide", 0 }, { "max", "Set to Max", 1 } };
 /* Automatic, English, then every catalogue by its own name (i18n_data.h: made from the .po files in assets/i18n) */
 static const SettingChoice chLanguage[] = { { "auto", "Automatic", 0 }, { "en", "English", 0 }, I18N_CHOICES };
+static const SettingChoice chNdsLayout[] = { { "side", "Side by side", 0 }, { "stacked", "Stacked", 0 } };
+static const SettingChoice chTouchOverlay[] = { { "auto", "Automatic", 0 }, { "on", "On", 0 }, { "off", "Off", 0 } };
+static const SettingChoice chLearnOcr[] = { { "off", "Off", 0 }, { "mlkit", "ML Kit (Japanese)", 0 } };
+static const SettingChoice chLearnApi[] = { { "off", "Off", 0 }, { "gemini", "Gemini", 0 }, { "groq", "Groq", 0 }, { "custom", "Custom endpoint", 0 } };
+static const SettingChoice chLearnEndpoint[] = { { "", "Provider default", 0 }, { "https://generativelanguage.googleapis.com", "Gemini API", 0 }, { "https://api.groq.com/openai/v1", "Groq API", 0 } };
+static const SettingChoice chLearnDeck[] = { { "ManandEmu", "ManandEmu", 0 }, { "Japanese", "Japanese", 0 }, { "Default", "Default", 0 } };
+static const SettingChoice chNdsCore[] = { { "melonDS", "melonDS DS (built in)", 0 } };
+static const SettingChoice chThird[] = { { "off", "Off (game secondary)", 0 }, { "second", "On (Secondary slot)", 0 } };
+static const SettingChoice chActiveScr[] = { { "0", "Primary", 0 }, { "1", "Secondary", 1 } };
+static const SettingChoice chLearnCombo[] = { { "l1", "L1", 0 }, { "r1", "R1", 0 }, { "l2", "L2", 0 }, { "r2", "R2", 0 }, { "select", "Select", 0 }, { "start", "Start", 0 } };
+static const SettingChoice chGbaScaleHack[] = { { "keep", "As Scaling filter", 0 }, { "1x", "1x (Native 240x160)", 0 }, { "2x", "2x", 0 }, { "3x", "3x", 0 }, { "4x", "4x", 0 }, { "sharp", "Pixel-Art Sharp (xBR)", 0 } };
+static const SettingChoice chNdsScaleHack[] = { { "1x", "1x (Native 256x192)", 0 }, { "2x", "2x", 0 }, { "3x", "3x", 0 }, { "4x", "4x", 0 } };
+static const SettingChoice chShaderHack[] = { { "keep", "As Display shader", 0 }, { "none", "None (Raw)", 0 }, { "bilinear", "Bilinear Smooth", 0 }, { "sharp_bilinear", "Sharp Bilinear", 0 }, { "lcd_grid", "LCD Grid", 0 }, { "crt", "CRT Scanlines", 0 }, { "color_boost", "Color Boost / Gamma", 0 } };
+static const SettingChoice chLearnOcr2[] = { { "gemini_flash", "Gemini 2.5 Flash (Fast Vision)", 0 }, { "gemini_pro", "Gemini 2.5 Pro (High-Precision Pixel OCR)", 0 }, { "multipass", "Multi-Pass High-Contrast OCR", 0 }, { "mlkit_offline", "Bundled Offline OCR (ML Kit Japanese)", 0 } };
+static const SettingChoice chSourceLang[] = { { "ja", "Japanese", 0 }, { "auto", "Auto-detect", 0 } };
 static const SettingChoice chInterval[] = { { "30", "Every 0.5 s", 30 }, { "60", "Every second", 60 }, { "90", "Every 1.5 s", 90 }, { "180", "Every 3 s", 180 } };
 
 static const Setting settingsTable[] = {
@@ -684,16 +811,16 @@ static const Setting settingsTable[] = {
 	{ "lcd_ghosting", "LCD ghosting", SF_BOOL, OFFB(ghosting), ARR(chOnOff), 0, 0, 0, NULL, "Moving things leave a short trail, as on a GBA." },
 	{ "smooth", "Scaling filter", SF_INT, OFFB(filter), ARR(chFilter), 0, 0, 0, NULL, "How the game's pixels are enlarged: sharp, blurry, or redrawn with rounded edges by an upscaling filter. An upscaling filter turns every shader off." },
 
-	{ "one_screen", "Layout", SF_BOOL, OFFB(oneScreen), ARR(chOneScreen), 0, 0, 0, NULL, "One screen: GBA DS uses only one screen, as on a device that has one. Counts from the next start of GBA DS." },
+	{ "one_screen", "Layout", SF_BOOL, OFFB(oneScreen), ARR(chOneScreen), 0, 0, 0, NULL, "One screen: ManandEmu uses only one screen, as on a device that has one. Counts from the next start of ManandEmu." },
 	{ "swap", "Screens", SF_BOOL, OFFB(swap), ARR(chSwap), 0, 0, 0, NULL, "Which screen the game is on." },
 	{ "screen_match", "Screen shapes", SF_STR, OFFB(screenMatch), ARR(chMatch), 0, 0, 0, NULL, "Only when your two screens differ in shape. Experimental." },
 	{ "screen_placement", "Screen placement", SF_STR, OFFB(screenPlace), ARR(chPlace), 0, 0, 0, NULL, "Pictures in the middle of their screens, or close together." },
 	{ "single_layout", "One display", SF_STR, OFFB(singleLayout), ARR(chSingleLayout), 0, 0, 0, NULL, "With one display: the game alone (flip to the second screen), or both screens on it." },
 	{ "single_size", "Second screen size", SF_STR, OFFB(singleSize), ARR(chSingleSize), 0, 0, 0, NULL, "With both screens on one display: how much of it the second screen gets." },
 	{ "pad_cover", "Controller over the screen", SF_STR, OFFB(padCover), ARR(chPadCover), 0, 0, 0, NULL, "A controller that folds over the bottom of a phone held upright, such as the 8BitDo FlipPad: the screens move up above it. Automatic: while one is plugged in." },
-	{ "overlays", "Overlays", SF_INT, OFFB(overlayMode), ARR(chOverlays), 0, 0, 0, NULL, "GBA DS's bezel, or your own PNGs, round the picture." },
+	{ "overlays", "Overlays", SF_INT, OFFB(overlayMode), ARR(chOverlays), 0, 0, 0, NULL, "ManandEmu's bezel, or your own PNGs, round the picture." },
 	{ "overlay_screens", "Overlays on", SF_INT, OFFB(overlays), ARR(chOvlScreens), 0, 0, 0, NULL, "Which screens have them." },
-	{ "bezel_logo", "Bezel logo", SF_BOOL, OFFB(bezelLogo), ARR(chOnOff), 0, 0, 0, NULL, "The GBA DS logo in the generated bezel." },
+	{ "bezel_logo", "Bezel logo", SF_BOOL, OFFB(bezelLogo), ARR(chOnOff), 0, 0, 0, NULL, "The ManandEmu logo in the generated bezel." },
 	{ "show_fps", "Show FPS", SF_BOOL, OFFB(showFps), ARR(chOnOff), 0, 0, 0, NULL, "Frames a second above the game, all the time." },
 
 	{ "theme", "Light/dark mode", SF_BOOL, OFFB(lightTheme), ARR(chTheme), 0, 0, 0, NULL, "The menus' buttons: dark grey, or light grey like the web player's." },
@@ -743,7 +870,31 @@ static const Setting settingsTable[] = {
 	{ "toggle", "Contextual toggle", SF_BOOL, OFFB(toggle), ARR(chOnOff), 0, 0, 0, NULL, "Turn the second screen's pages or view by hand: HOME + A, or its button." },
 	{ "auto_rotate", "Auto-rotate", SF_BOOL, OFFB(autoRotate), ARR(chOnOff), 0, 0, 0, NULL, "Timed pages keep turning by themselves. Off: a page stays until you press." },
 	{ "toggle_button", "Toggle button", SF_STR, OFFB(toggleButton), ARR(chToggleBtn), 0, 0, 0, NULL, "Where it sits on the second screen, in games with something to turn." },
-	{ "pinball_live", "Pinball two-screen view", SF_BOOL, OFFB(tallLive), ARR(chOnOff), 0, 0, 0, NULL, "Off for slower devices: the table on one screen. Close and restart GBA DS to apply." },
+	{ "nds_layout", "NDS screen layout", SF_STR, OFFB(ndsLayout), ARR(chNdsLayout), 0, 0, 0, NULL, "The two DS screens on one display: side by side, or stacked. The bottom screen is the touch screen." },
+	{ "nds_controls", "NDS floating buttons", SF_BOOL, OFFB(ndsControls), ARR(chOnOff), 0, 0, 0, NULL, "On-screen buttons over NDS games." },
+	{ "nds_opacity", "NDS buttons opacity", SF_INT, OFFB(ndsOpacity), NULL, 0, 30, 100, 5, "%", "How solid the NDS floating buttons are." },
+	{ "nds_core", "NDS core", SF_STR, OFFB(ndsCore), ARR(chNdsCore), 0, 0, 0, NULL, "The built-in Nintendo DS core. No BIOS or firmware file needed for DS games. Its games folder is in System > Folders." },
+	{ "nds_threaded", "Threaded renderer", SF_BOOL, OFFB(ndsThreaded), ARR(chOnOff), 0, 0, 0, NULL, "melonDS draws its 3D on another thread. Faster on some phones, glitchy on others. Counts from the next NDS game." },
+	{ "nds_jit", "ARM JIT", SF_BOOL, OFFB(ndsJit), ARR(chOnOff), 0, 0, 0, NULL, "melonDS recompiles the DS processors. Off is slower but steadier. Counts from the next NDS game." },
+	{ "touch_overlay", "Touch buttons", SF_STR, OFFB(touchOverlay), ARR(chTouchOverlay), 0, 0, 0, NULL, "Floating touch buttons over GBA games, in-game only. Automatic hides them while a gamepad is connected." },
+	{ "learn_combo_button", "Learning combo button", SF_STR, OFFB(learnCombo), ARR(chLearnCombo), 0, 0, 0, NULL, "Hold this button while the Learning Screen is open, then D-pad/A/B drive it instead of the game. Tapped alone it still reaches the game." },
+	{ "learn_ocr_engine", "OCR engine", SF_STR, OFFB(learnOcr), ARR(chLearnOcr2), 0, 0, 0, NULL, "Reads Japanese dialog in-game (Learning Screen > Scan). Flash is fast, Pro/Multi-Pass read tiny pixel fonts best, Offline runs on-device with no quota." },
+	{ "learn_furigana", "Furigana", SF_BOOL, OFFB(learnFurigana), ARR(chOnOff), 0, 0, 0, NULL, "Show readings above kanji in OCR results." },
+	{ "learn_api_provider", "Translation API", SF_STR, OFFB(learnApi), ARR(chLearnApi), 0, 0, 0, NULL, "Your own API key translates and explains dialog. Enter it in the Learning Screen (masked); it is stored as learn_api_key in prefs.cfg." },
+	{ "learn_api_endpoint", "API endpoint", SF_STR, OFFB(learnEndpoint), ARR(chLearnEndpoint), 0, 0, 0, NULL, "Where translation requests go. Provider default follows the API chosen above." },
+	{ "learn_anki_deck", "Anki export deck", SF_STR, OFFB(learnAnkiDeck), ARR(chLearnDeck), 0, 0, 0, NULL, "Deck scanned words are exported to (CSV for Anki import)." },
+	{ "learn_history", "Translation history", SF_BOOL, OFFB(learnHistory), ARR(chOnOff), 0, 0, 0, NULL, "Keep a history of scanned and translated dialog, for export." },
+	{ "learn_auto_scan", "Auto-scan", SF_BOOL, OFFB(learnAutoScan), ARR(chOnOff), 0, 0, 0, NULL, "Scan the focus area automatically while the Learning Screen is open (counts against the daily API limit)." },
+	{ "learn_source_lang", "Source language", SF_STR, OFFB(learnSourceLang), ARR(chSourceLang), 0, 0, 0, NULL, "Language of the dialog being read." },
+	{ "learn_api_daily_limit", "Daily API limit", SF_INT, OFFB(learnDailyLimit), NULL, 0, 0, 1000, 10, " req", "Requests a day the Learning Screen may make. The counter resets each local day." },
+	{ "single_screen", "Single Screen Mode", SF_BOOL, OFFB(singleScreen), ARR(chOnOff), 0, 0, 0, NULL, "One active screen only, centered and fit to the viewport. Swap Screen exchanges Primary and Secondary; Learning fills the Secondary slot." },
+	{ "third_screen", "Learning Screen", SF_STR, OFFB(thirdScreen), ARR(chThird), 0, 0, 0, NULL, "Learning Screen as the content of the Secondary Screen slot (never Primary, never a separate panel)." },
+	{ "active_screen", "Active screen", SF_INT, OFFB(activeScreen), ARR(chActiveScr), 0, 0, 0, NULL, "The screen shown in Single Screen Mode / given priority in Dual Mode." },
+	{ "gba_scaling_hack", "GBA scaling hack", SF_STR, OFFB(gbaScalingHack), ARR(chGbaScaleHack), 0, 0, 0, NULL, "Internal upscale of the 240x160 picture before display. Sharp uses the xBR pixel-art filter." },
+	{ "gba_shader_hack", "GBA shader hack", SF_STR, OFFB(gbaShaderHack), ARR(chShaderHack), 0, 0, 0, NULL, "Retro shader preset for GB/GBC/GBA games." },
+	{ "nds_scaling_hack", "melonDS scaling hack", SF_STR, OFFB(ndsScalingHack), ARR(chNdsScaleHack), 0, 0, 0, NULL, "Upscale of the 256x192 DS screens in the player." },
+	{ "nds_shader_hack", "melonDS shader hack", SF_STR, OFFB(ndsShaderHack), ARR(chShaderHack), 0, 0, 0, NULL, "Retro shader preset for Nintendo DS games." },
+	{ "pinball_live", "Pinball two-screen view", SF_BOOL, OFFB(tallLive), ARR(chOnOff), 0, 0, 0, NULL, "Off for slower devices: the table on one screen. Close and restart ManandEmu to apply." },
 };
 
 const Setting* config_setting(const char* key) {
@@ -837,19 +988,19 @@ bool config_setting_step(Config* c, const Setting* s, int dir) {
 	return true;
 }
 
-int config_setting_lines(const Config* c, const Setting* s, char lines[2][2][24]) {
-	snprintf(lines[0][0], 24, "%s", s->key);
+int config_setting_lines(const Config* c, const Setting* s, char lines[2][2][160]) {
+	snprintf(lines[0][0], 160, "%s", s->key);
 	if (s->field == SF_FF) {
 		int i = config_setting_index(c, s);
-		snprintf(lines[0][1], 24, "%d", i != 0);
-		snprintf(lines[1][0], 24, "ff_speed");
-		if (c->ffSpeed <= 0) snprintf(lines[1][1], 24, "max");
-		else snprintf(lines[1][1], 24, "%d", c->ffSpeed);
+		snprintf(lines[0][1], 160, "%d", i != 0);
+		snprintf(lines[1][0], 160, "ff_speed");
+		if (c->ffSpeed <= 0) snprintf(lines[1][1], 160, "max");
+		else snprintf(lines[1][1], 160, "%d", c->ffSpeed);
 		return 2;
 	}
 	int i = config_setting_index(c, s);
-	if (i >= 0) snprintf(lines[0][1], 24, "%s", s->choices[i].value);
-	else snprintf(lines[0][1], 24, "%d", *(const int*) ((const char*) c + s->off));
+	if (i >= 0) snprintf(lines[0][1], 160, "%s", s->choices[i].value);
+	else snprintf(lines[0][1], 160, "%d", *(const int*) ((const char*) c + s->off));
 	return 1;
 }
 

@@ -50,10 +50,23 @@ typedef struct {
 	bool fav;            /* a favorite: listed first, whatever the sort */
 	long long played;    /* when it was last started (seconds), 0: never */
 	signed char custom;  /* 3DS: whether it has a logo of the player's own or a scraped one: 0 not asked yet, 1 no, 2 yes */
+	bool nds;            /* ManandEmu: a Nintendo DS game (melonDS core), not GB family */
 } GameEntry;
 
+/* ManandEmu: one unified list. `allGames` is everything the scan found
+ * (GB family + NDS); `games` is the filtered view the list draws
+ * (Recent / GB Family / NDS), rebuilt by apply_filter. */
 static GameEntry* games;
 static int nGames, capGames;
+static GameEntry* allGames;
+static int nAllGames, capAllGames;
+static int filterMode = 2; /* 1 Recent, 2 GB Family, 3 NDS (0 = old "All", migrated) */
+
+static bool is_nds_name(const char* name) {
+	const char* dot = strrchr(name, '.');
+	return dot && (!strcasecmp(dot, ".nds") || !strcasecmp(dot, ".dsi") || !strcasecmp(dot, ".ids"));
+}
+static bool is_listed_name(const char* name) { return emu_is_rom_name(name) || is_nds_name(name); }
 
 /* An array grown to hold n + 1 elements (doubling from `first`): the array,
  * or NULL (the old one, still there, left as it was) when there's no memory. */
@@ -89,7 +102,7 @@ typedef struct {
 static Mark* marks;
 static int nMarks, capMarks;
 static bool marksLoaded;
-static int sortMode; /* 0: A to Z, 1: recently played */
+static int sortMode; /* the filter bar: same values as filterMode (1 sorts by last played) */
 
 static Mark* mark_find(const char* path, bool create) {
 	for (int i = 0; i < nMarks; ++i)
@@ -169,6 +182,24 @@ static void sort_games(const Config* cfg) {
 		games[i].played = m ? m->played : 0;
 	}
 	qsort(games, nGames, sizeof(*games), cmp_games);
+}
+
+/* The visible list from everything scanned, by the filter bar. Favorites
+ * and last-played come from the marks again in sort_games, so the copies
+ * here never go stale. */
+static void apply_filter(const Config* cfg) {
+	free(games);
+	games = NULL;
+	nGames = capGames = 0;
+	for (int i = 0; i < nAllGames; ++i) {
+		if (filterMode == 2 && allGames[i].nds) continue;
+		if (filterMode == 3 && !allGames[i].nds) continue;
+		GameEntry* grown = grow(games, &capGames, nGames, sizeof(*games), 64);
+		if (!grown) break;
+		games = grown;
+		games[nGames++] = allGames[i];
+	}
+	sort_games(cfg);
 }
 
 /* Game codes of the ROMs, remembered by path, size and date: reading one
@@ -372,11 +403,12 @@ static bool dir_seen(const char* d, const struct stat* st) {
 /* What the last full scan listed with (anything else: scan again) */
 static bool scanned;
 static char scannedRomDir[sizeof(((Config*) 0)->romDir)];
+static char scannedNdsFolder[sizeof(((Config*) 0)->ndsFolder)];
 static bool scannedShowAll, scannedNameTags;
 
 /* Has anything the list was made from changed since the last scan? */
 static bool library_changed(const Config* cfg) {
-	if (!scanned || seenOverflow || strcmp(scannedRomDir, cfg->romDir) || scannedShowAll != cfg->showAll ||
+	if (!scanned || seenOverflow || strcmp(scannedRomDir, cfg->romDir) || strcmp(scannedNdsFolder, cfg->ndsFolder) || scannedShowAll != cfg->showAll ||
 	    scannedNameTags != cfg->nameTags)
 		return true;
 	for (int i = 0; i < nSeenDirs; ++i) {
@@ -567,7 +599,7 @@ static void scan_dir(Config* cfg, const char* d, int depth) {
 		snprintf(full, sizeof(full), "%s/%s", d, de->d_name);
 #ifdef DT_REG
 		/* (a file that isn't a ROM, a save or a picture: no need to look at it) */
-		if (de->d_type == DT_REG && !emu_is_rom_name(de->d_name)) continue;
+		if (de->d_type == DT_REG && !is_listed_name(de->d_name)) continue;
 #endif
 		struct stat st;
 		if (stat(full, &st) != 0) continue;
@@ -582,32 +614,54 @@ static void scan_dir(Config* cfg, const char* d, int depth) {
 			}
 			continue;
 		}
-		if (!emu_is_rom_name(de->d_name)) continue;
+		if (!is_listed_name(de->d_name)) continue;
 		const char* ext = strrchr(de->d_name, '.');
 		GameEntry g;
 		memset(&g, 0, sizeof(g));
 		snprintf(g.path, sizeof(g.path), "%s", full);
-		if (!game_code(g.path, &st, g.code)) continue;
-		g.supported = profile_find(g.code) != NULL;
+		g.nds = is_nds_name(de->d_name);
+		if (g.nds) {
+			/* Nintendo DS: game code at 0x0C in the header; no map profile,
+			 * no patches, no logo extraction (melonDS plays it as it is) */
+			strcpy(g.code, "NDS_");
+			FILE* hf = fopen(g.path, "rb");
+			if (hf) {
+				if (fseek(hf, 0x0C, SEEK_SET) == 0 && fread(g.code, 1, 4, hf) == 4) {
+					for (int i = 0; i < 4; ++i)
+						if (!isprint((unsigned char) g.code[i])) g.code[i] = '_';
+				}
+				fclose(hf);
+			}
+			g.supported = true;
+			g.size = (long long) st.st_size;
+			g.mtime = (long long) st.st_mtime;
+		} else {
+			if (!game_code(g.path, &st, g.code)) continue;
+			g.supported = profile_find(g.code) != NULL;
+		}
 #ifdef GBADS_SIDE_CODES
 		/* a side build lists only its game's releases (the Makefile's SIDE_CODES) */
 		if (!strstr(GBADS_SIDE_CODES, g.code)) continue;
 #endif
 		if (!g.supported && !cfg->showAll) continue; /* (before its patches are looked for: issue #49) */
-		entry_patches(cfg, &g, de->d_name, (long long) st.st_size, (long long) st.st_mtime);
+		if (!g.nds) entry_patches(cfg, &g, de->d_name, (long long) st.st_size, (long long) st.st_mtime);
 		int n = (int) (ext - de->d_name);
 		if (n >= (int) sizeof(g.name)) n = sizeof(g.name) - 1;
 		memcpy(g.name, de->d_name, n);
 		for (char* c = g.name; *c; ++c) {
 			if (*c == '_') *c = ' ';
 		}
-		const MapProfile* prof = profile_find(g.code);
+		const MapProfile* prof = g.nds ? NULL : profile_find(g.code);
 		if (prof && prof->listName) snprintf(g.name, sizeof(g.name), "%s", prof->listName);
 		if (!cfg->nameTags) strip_tags(g.name);
-		GameEntry* grown = grow(games, &capGames, nGames, sizeof(*games), 64);
+		/* the same file reached from two folders (GB folder + NDS folder) lists once */
+		bool dup = false;
+		for (int i = 0; i < nAllGames && !dup; ++i) dup = !strcmp(allGames[i].path, g.path);
+		if (dup) continue;
+		GameEntry* grown = grow(allGames, &capAllGames, nAllGames, sizeof(*allGames), 64);
 		if (!grown) continue; /* (no memory: not listed) */
-		games = grown;
-		games[nGames++] = g;
+		allGames = grown;
+		allGames[nAllGames++] = g;
 	}
 #ifdef __3DS__
 	free(list);
@@ -634,7 +688,7 @@ static int region_flag(char c) {
 }
 
 /* ------------------------------------------- ROM checksums (GEN-8) */
-/* Is the selected game's ROM the game as released, a romhack GBA DS knows,
+/* Is the selected game's ROM the game as released, a romhack ManandEmu knows,
  * or modified? Its CRC32 against the known dumps and mods (profile_dump).
  * Reading a whole ROM takes a moment, so it's done once per file, for the
  * selected game only, on a worker thread (inline with GBADS_SYNC=1 and in
@@ -763,6 +817,7 @@ static void rom_crc_save(const Config* cfg) {
  * games and Game Boy / Game Boy Color games, GB-14: the others have no list of
  * dumps to check it against). */
 static bool game_crc(const GameEntry* g, uint32_t* crc, int* patch) {
+	if (g->nds) return false; /* (no dump list for DS games) */
 	if (!g->supported && !profile_code_is_gb(g->code)) return false;
 #ifdef __3DS__
 	/* Not on the console: it means reading each game whole off the SD card,
@@ -877,10 +932,118 @@ static void scan_siblings(Config* cfg, const char* d) {
 	}
 }
 
+
+/* ManandEmu: persistent library cache (<state_dir>/library_cache.dat).
+ * Startup loads the last scan instantly; a full rescan happens only when
+ * the cache is missing/stale (folder config changed, a scanned folder's
+ * mtime changed -- stat of folders only, no file walk), or the player
+ * picks Games > Refresh / Rescan Library. */
+static bool forceRescan;
+static void cache_path(const Config* cfg, char* out, size_t n) {
+	snprintf(out, n, "%s/library_cache.dat", cfg->stateDir);
+}
+static void cache_clean(char* s) { for (; *s; ++s) if (*s == '\t' || *s == '\n') *s = ' '; }
+static void library_cache_save(const Config* cfg) {
+	char path[1100]; cache_path(cfg, path, sizeof(path));
+	FILE* f = fopen(path, "w");
+	if (!f) return;
+	fprintf(f, "MANANDEMU-LIBRARY-CACHE 1\n%s\t%s\t%d\t%d\n", cfg->romDir, cfg->ndsFolder,
+	        cfg->showAll ? 1 : 0, cfg->nameTags ? 1 : 0);
+	for (int i = 0; i < nSeenDirs; ++i) {
+		char p[1024]; snprintf(p, sizeof(p), "%s", seenDirs[i].path); cache_clean(p);
+		fprintf(f, "D\t%lld\t%lld\t%lld\t%lld\t%s\n", (long long) seenDirs[i].dev,
+		        (long long) seenDirs[i].ino, seenDirs[i].mtime, seenDirs[i].mtimeNs, p);
+	}
+	for (int i = 0; i < nAllGames; ++i) {
+		GameEntry g = allGames[i];
+		cache_clean(g.name); cache_clean(g.patch); cache_clean(g.path);
+		fprintf(f, "G\t%d\t%d\t%d\t%lld\t%lld\t%s\t%s\t%s\t%s\n", g.nds ? 1 : 0,
+		        g.supported ? 1 : 0, g.flag, g.size, g.mtime, g.code, g.name, g.patch, g.path);
+	}
+	fclose(f);
+}
+static bool library_cache_load(Config* cfg) {
+	char path[1100]; cache_path(cfg, path, sizeof(path));
+	FILE* f = fopen(path, "r");
+	if (!f) return false;
+	char line[4096];
+	bool ok = fgets(line, sizeof(line), f) && !strncmp(line, "MANANDEMU-LIBRARY-CACHE 1", 25);
+	char romDir[1024] = "", ndsFolder[1024] = ""; int showAll = -1, nameTags = -1;
+	if (ok && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		char* t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL, *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+		if (!t3) ok = false;
+		else {
+			*t1 = *t2 = *t3 = 0;
+			snprintf(romDir, sizeof(romDir), "%s", line);
+			snprintf(ndsFolder, sizeof(ndsFolder), "%s", t1 + 1);
+			showAll = atoi(t2 + 1); nameTags = atoi(t3 + 1);
+			ok = !strcmp(romDir, cfg->romDir) && !strcmp(ndsFolder, cfg->ndsFolder) &&
+			     showAll == (cfg->showAll ? 1 : 0) && nameTags == (cfg->nameTags ? 1 : 0);
+		}
+	} else ok = false;
+	nSeenDirs = 0; seenOverflow = false;
+	while (ok && fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (line[0] == 'D' && line[1] == '\t') {
+			long long dev, ino, mt, ns; char p[1024]; int off = 0;
+			if (sscanf(line + 2, "%lld\t%lld\t%lld\t%lld\t%n", &dev, &ino, &mt, &ns, &off) < 4 || !off) { ok = false; break; }
+			snprintf(p, sizeof(p), "%s", line + 2 + off);
+			struct stat st;
+			bool there = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+			if (there != (mt >= 0)) { ok = false; break; }
+			if (there) {
+				long long t, n2; dir_time(&st, &t, &n2);
+				if ((long long) st.st_dev != dev || (long long) st.st_ino != ino || t != mt || n2 != ns) { ok = false; break; }
+			}
+			if (nSeenDirs < SCANNED_MAX) {
+				seenDirs[nSeenDirs].dev = (dev_t) dev; seenDirs[nSeenDirs].ino = (ino_t) ino;
+				seenDirs[nSeenDirs].mtime = mt; seenDirs[nSeenDirs].mtimeNs = ns;
+				snprintf(seenDirs[nSeenDirs].path, sizeof(seenDirs[0].path), "%s", p);
+				++nSeenDirs;
+			} else seenOverflow = true;
+		} else if (line[0] == 'G' && line[1] == '\t') {
+			GameEntry g; memset(&g, 0, sizeof(g)); g.flag = -1;
+			int nds, sup, off = 0;
+			if (sscanf(line + 2, "%d\t%d\t%d\t%lld\t%lld\t%n", &nds, &sup, &g.flag, &g.size, &g.mtime, &off) < 5 || !off) { ok = false; break; }
+			char* rest = line + 2 + off;
+			char* t1 = strchr(rest, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL, *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+			if (!t3) { ok = false; break; }
+			*t1 = *t2 = *t3 = 0;
+			g.nds = nds != 0; g.supported = sup != 0;
+			snprintf(g.code, sizeof(g.code), "%s", rest);
+			snprintf(g.name, sizeof(g.name), "%s", t1 + 1);
+			snprintf(g.patch, sizeof(g.patch), "%s", t2 + 1);
+			snprintf(g.path, sizeof(g.path), "%s", t3 + 1);
+			GameEntry* grown = grow(allGames, &capAllGames, nAllGames, sizeof(*allGames), 64);
+			if (!grown) { ok = false; break; }
+			allGames = grown; allGames[nAllGames++] = g;
+		}
+	}
+	fclose(f);
+	if (!ok) { free(allGames); allGames = NULL; nAllGames = capAllGames = 0; nSeenDirs = 0; return false; }
+	code_cache_load(cfg);
+	rom_crc_load(cfg);
+	apply_filter(cfg);
+	for (int i = 0; i < nAllGames; ++i)
+		if (!allGames[i].nds) ui_logo_queue(cfg, allGames[i].path, allGames[i].code, known_crc(&allGames[i]));
+	scanned = true;
+	snprintf(scannedRomDir, sizeof(scannedRomDir), "%s", cfg->romDir);
+	snprintf(scannedNdsFolder, sizeof(scannedNdsFolder), "%s", cfg->ndsFolder);
+	scannedShowAll = cfg->showAll; scannedNameTags = cfg->nameTags;
+	fprintf(stderr, "library: %d game(s) from cache\n", nAllGames);
+	return true;
+}
+
 static void scan(Config* cfg) {
+	if (!scanned && !forceRescan && library_cache_load(cfg)) return;
+	forceRescan = false;
 	free(games);
 	games = NULL;
 	nGames = capGames = 0;
+	free(allGames);
+	allGames = NULL;
+	nAllGames = capAllGames = 0;
 	char dirs[1024];
 	snprintf(dirs, sizeof(dirs), "%s", cfg->romDir);
 	char* save;
@@ -903,33 +1066,46 @@ static void scan(Config* cfg) {
 		scan_dir(cfg, d, 0);
 		scan_siblings(cfg, d);
 	}
+	/* ManandEmu: the Nintendo DS folder too (System > Folders), in the
+	 * same scan and the same list. Relative paths sit on internal storage. */
+	{
+		char nd[1100];
+		if (cfg->ndsFolder[0] == '/') snprintf(nd, sizeof(nd), "%s", cfg->ndsFolder);
+		else snprintf(nd, sizeof(nd), "/storage/emulated/0/%s", cfg->ndsFolder);
+		scan_dir(cfg, nd, 0);
+	}
 	code_cache_save(cfg);
-	sort_games(cfg);
+	apply_filter(cfg);
 	/* Region flags, only where the library holds the same game from more
 	 * than one region: same first three code letters, different last one. */
-	for (int i = 0; i < nGames; ++i) {
-		games[i].flag = -1;
-		int mine = region_flag(games[i].code[3]);
+	for (int i = 0; i < nAllGames; ++i) {
+		allGames[i].flag = -1;
+		if (allGames[i].nds) continue;
+		int mine = region_flag(allGames[i].code[3]);
 		if (mine < 0) continue;
-		for (int j = 0; j < nGames; ++j) {
-			if (j != i && !strncmp(games[i].code, games[j].code, 3) && region_flag(games[j].code[3]) >= 0 &&
-			    region_flag(games[j].code[3]) != mine) {
-				games[i].flag = mine;
+		for (int j = 0; j < nAllGames; ++j) {
+			if (j != i && !allGames[j].nds && !strncmp(allGames[i].code, allGames[j].code, 3) &&
+			    region_flag(allGames[j].code[3]) >= 0 && region_flag(allGames[j].code[3]) != mine) {
+				allGames[i].flag = mine;
 				break;
 			}
 		}
 	}
-	for (int i = 0; i < nGames; ++i) {
+	apply_filter(cfg); /* (the flags, into the visible copies) */
+	for (int i = 0; i < nAllGames; ++i) {
+		if (allGames[i].nds) continue; /* (no logo to extract from a DS ROM) */
 #ifdef __3DS__
 		logo_hold(LOGO_HOLD_MS); /* (the first logo starts once the list is up and left alone) */
 #endif
-		ui_logo_queue(cfg, games[i].path, games[i].code, known_crc(&games[i]));
+		ui_logo_queue(cfg, allGames[i].path, allGames[i].code, known_crc(&allGames[i]));
 	}
 	scanned = true;
 	snprintf(scannedRomDir, sizeof(scannedRomDir), "%s", cfg->romDir);
+	snprintf(scannedNdsFolder, sizeof(scannedNdsFolder), "%s", cfg->ndsFolder);
 	scannedShowAll = cfg->showAll;
 	scannedNameTags = cfg->nameTags;
-	fprintf(stderr, "library: %d game(s), %d file(s) in %d folder(s), %llu ms\n", nGames, scanFiles, nSeenDirs,
+	library_cache_save(cfg);
+	fprintf(stderr, "library: %d game(s), %d file(s) in %d folder(s), %llu ms\n", nAllGames, scanFiles, nSeenDirs,
 	        (unsigned long long) (SDL_GetTicks() - scanStart));
 }
 
@@ -960,7 +1136,7 @@ static void free_brand(void) {
 }
 
 /* Draws built-in image `id` at height h with its top-left at x, y; returns the width drawn. */
-/* How far GBA DS's logo, drawn h tall, is raised on the game list's other screen so the top of its
+/* How far ManandEmu's logo, drawn h tall, is raised on the game list's other screen so the top of its
  * white lettering (34 rows into the 192 of BRAND_LOGO's picture: tools/make_brand.py) is level with the
  * game's name's capitals at the margin (GEN-25, the owner's request); the GitHub link under it goes up
  * with it. */
@@ -994,7 +1170,7 @@ static void load_thumbs(Config* cfg, int idx) {
 	if (idx == thumbFor) return;
 	thumbFor = idx;
 	free_thumbs();
-	if (idx < 0 || idx >= nGames) return;
+	if (idx < 0 || idx >= nGames || games[idx].nds) return; /* (NDS: no logo/thumb) */
 	char thumb[1100];
 	bool loadLogo = true;
 	thumbMod = logo_mod_of(&games[idx]);
@@ -1219,7 +1395,7 @@ static bool pix_line(int scr, int x, int y, int scale, const char* text, SDL_Col
 
 /* The game's name at the top right of the preview, where a logo would be (GEN-25): in the font, size
  * and colour of the preview's resume line ("no save state yet!"), right-aligned, its capitals' top at
- * area's top (level with GBA DS's logo); on two lines if one is too wide (after a subtitle's colon, else the break that leaves the
+ * area's top (level with ManandEmu's logo); on two lines if one is too wide (after a subtitle's colon, else the break that leaves the
  * longer line shortest), and only then smaller, to fit. */
 /* below: room kept under the name inside area (a note written under it as a subtitle); the name's
  * capitals start at area's top; returns the y the name's last line ends at (its capitals' bottom) */
@@ -1247,7 +1423,7 @@ static int draw_title_right(int scr, SDL_Rect area, const char* title, int font,
 	if (w > area.w) cap = SDL_max(1, cap * area.w / w);
 	int lineH = cap * 16 / 10; /* (a line and a half of capitals, a little more) */
 	if (n * lineH > area.h + lineH - cap) cap = SDL_max(1, cap * area.h / (n * lineH - lineH + cap)), lineH = cap * 16 / 10;
-	/* (the first line's capitals' top level with area's top, GBA DS's logo's top: the owner's choice) */
+	/* (the first line's capitals' top level with area's top, ManandEmu's logo's top: the owner's choice) */
 	int top = area.y + cap / 2;
 	int x = area.x + area.w;
 	if (n == 1) ui_font_text_as_is(scr, font, x, top, cap, one, c, 1);
@@ -1303,7 +1479,7 @@ static void draw_preview_compact(Config* cfg, int scr, int sel) {
 	int m = px * 6, headH = px * 21, lift = brand_lift(headH);
 	int ourW = draw_brand(scr, BRAND_LOGO, m, m - lift, headH);
 	int vpx = SDL_max(1, px / 2);
-	pix_line(scr, m + px * 2, m - lift + headH + px * 2, vpx, "github.com/kyannon/gba-ds", C_DIM, false);
+	pix_line(scr, m + px * 2, m - lift + headH + px * 2, vpx, "dual-screen learning emulator", C_DIM, false);
 	/* the path at the bottom under its rule, as on the preview */
 	path_size(cfg->romPath);
 	int pathH = path_block_h(scr), rowBottom = r.h - px * 4;
@@ -1341,12 +1517,17 @@ static void draw_preview_compact(Config* cfg, int scr, int sel) {
 		if (w > maxW) w = maxW, h = logoH * maxW / logoW;
 		SDL_Rect a = { r.w - m - w, m + (gameH - h) / 2, w, h };
 		ui_image(scr, logoTex, logoW, logoH, "stretch", &a);
-	} else if (g->supported) {
+	} else if (!g->nds && g->supported) {
 		/* the game's name, as the line under it is written (GEN-25) */
 		const MapProfile* prof = profile_find(g->code);
 		if (prof && prof->title) draw_title_right(scr, (SDL_Rect) { r.w - m - maxW, m, maxW, gameH }, prof->title, TF_BODY, px * 5, C_TEXT, 0);
 	}
-	if (!g->supported) ui_font_text(scr, TF_BODY, r.w - m, m + headH / 2, px * 5, "Single screen only: plays normally", C_DIM, 1);
+	if (g->nds) {
+		char line[300];
+		fit_text(line, sizeof(line), TF_BOLD, px * 5, g->name, maxW);
+		ui_font_text(scr, TF_BOLD, r.w - m, m + headH / 2 - px * 4, px * 5, line, C_TEXT, 1);
+		ui_font_text(scr, TF_BODY, r.w - m, m + headH / 2 + px * 4, px * 4, "Nintendo DS - melonDS core", C_DIM, 1);
+	} else if (!g->supported) ui_font_text(scr, TF_BODY, r.w - m, m + headH / 2, px * 5, "Single screen only: plays normally", C_DIM, 1);
 	/* the line between the logos and the hints: the save state on the left (in place of its
 	 * picture), a romhack / modified ROM note on the right */
 	int ly = (m + gameH + gy) / 2 + px;
@@ -1376,7 +1557,7 @@ static void draw_preview(Config* cfg, int scr, int sel) {
 		 * (the quick bar's pixel font; without https://, so it stays clear
 		 * of a wide game logo on the right) */
 		int vpx = SDL_max(1, px / 2);
-		pix_line(scr, m + px * 2, m - lift + headH + px * 2, vpx, "github.com/kyannon/gba-ds", C_DIM, false);
+		pix_line(scr, m + px * 2, m - lift + headH + px * 2, vpx, "dual-screen learning emulator", C_DIM, false);
 	}
 
 	/* the selected game's path at the bottom (Settings > System, GEN-21), the hints above it */
@@ -1443,7 +1624,7 @@ static void draw_preview(Config* cfg, int scr, int sel) {
 		if (w > maxW) w = maxW, h = logoH * maxW / logoW;
 		SDL_Rect a = { r.w - m - w, m + (gameH - h) / 2, w, h };
 		ui_image(scr, logoTex, logoW, logoH, "stretch", &a);
-	} else if (g->supported) {
+	} else if (!g->nds && g->supported) {
 		/* its name, never the logo extracted from it (GEN-25), in the resume line's
 		 * font and size ("no save state yet!"); a romhack / modified ROM note right
 		 * under it as its subtitle */
@@ -1460,7 +1641,11 @@ static void draw_preview(Config* cfg, int scr, int sel) {
 	}
 	/* (a game with no profile has no logo either: the note goes where a
 	 * game's logo would, at the top right, beside ours) */
-	if (!g->supported) ui_font_text(scr, TF_BODY, r.w - m, m + headH / 2, px * 5, "Single screen only: plays normally", C_DIM, 1);
+	if (g->nds) {
+		int maxW = r.w - ourW - m * 3;
+		draw_title_right(scr, (SDL_Rect) { r.w - m - maxW, m, maxW, headH * 2 }, g->name, TF_BOLD, px * 7, C_TEXT, px * 7);
+		ui_font_text(scr, TF_BODY, r.w - m, m + headH + px * 8, px * 4, "Nintendo DS - melonDS core", C_DIM, 1);
+	} else if (!g->supported) ui_font_text(scr, TF_BODY, r.w - m, m + headH / 2, px * 5, "Single screen only: plays normally", C_DIM, 1);
 	/* a romhack, or a modified ROM, under the game's logo (GEN-8), patched
 	 * by a patch file beside it or not (GEN-9) */
 	char line[400];
@@ -1570,18 +1755,22 @@ static void retry_logos_of_mods(void) {
 	if (thumbFor >= 0 && thumbFor < nGames && thumbMod != logo_mod_of(&games[thumbFor])) thumbFor = -2;
 }
 
-/* The sort bar: the top row of the list itself, not of the header, so it
- * scrolls away with the games. Two buttons (A to Z, Recently played) and a
- * hint for the favorites' star. */
-static const char* const sortNames[2] = { N_("A to Z"), N_("Recently played") };
+/* The filter bar: the top row of the list itself, not of the header, so it
+ * scrolls away with the games. ManandEmu 0.6.4: Recent, GB Family, NDS
+ * over the one unified list (no All), and a hint for the favorites' star.
+ * Bar index w is filter mode w + 1. L2/R2 switch category. */
+#define FILTER_COUNT 3
+static const char* const sortNames[FILTER_COUNT] = { "Recent", "GB Family", "NDS" };
 static bool barFocus; /* the D-pad is on the bar (Up from the first game) */
 static int barSel;    /* and on this button */
 
 static SDL_Rect sort_button(int scr, const ListGeom* g, int scroll, int which) {
 	float px = ui_px(scr);
-	int h = px * 13, x = g->m, w0 = px * 34, w1 = px * 62, gap = px * 3;
+	int h = px * 13, x = g->m, gap = px * 3;
+	static const int widths[FILTER_COUNT] = { 34, 42, 26 }; /* in px units */
 	int y = g->headerH + g->m + (int) (px * 2) - scroll; /* (a little below the header, so no key's top edge is lost) */
-	return which == 0 ? (SDL_Rect) { x, y, w0, h } : (SDL_Rect) { x + w0 + gap, y, w1, h };
+	for (int i = 0; i < which; ++i) x += px * widths[i] + gap;
+	return (SDL_Rect) { x, y, px * widths[which], h };
 }
 
 /* A filled five-pointed star, by scanlines (no polygon call to lean on). */
@@ -1627,13 +1816,13 @@ static void draw_star_mark(int scr, const SDL_Rect* t, bool fav) {
 static void draw_sort_bar(int scr, const ListGeom* g, int scroll) {
 	if (!g->barH) return;
 	float px = ui_px(scr);
-	for (int w = 0; w < 2; ++w) {
+	for (int w = 0; w < FILTER_COUNT; ++w) {
 		SDL_Rect b = sort_button(scr, g, scroll, w);
-		bool active = sortMode == w, focus = barFocus && barSel == w;
+		bool active = filterMode == w + 1, focus = barFocus && barSel == w;
 		ui_key(scr, b, px * 3, focus ? KEY_SEL : active ? KEY_LIT : KEY_PLAIN);
 		ui_label(scr, b.x + b.w / 2, b.y + b.h / 2, px * 4.5f, tr(sortNames[w]), C_TEXT);
 	}
-	SDL_Rect last = sort_button(scr, g, scroll, 1);
+	SDL_Rect last = sort_button(scr, g, scroll, FILTER_COUNT - 1);
 	int right = screens[scr].rect.w - g->m - px * 2, cy = last.y + last.h / 2;
 	const char* hint = tr("Y: favorite");
 	int hw = ui_label_width(scr, px * 4, hint);
@@ -1678,19 +1867,13 @@ static void label_fit(int scr, int cx, int cy, int cap, int maxW, int maxH, cons
 	ui_label(scr, cx, cy + two * 9 / 10, two, b, C_TEXT);
 }
 
-/* left of Settings: "Supported" (games with a second screen) or "All" (every GBA game) */
-static SDL_Rect games_button(int scr) {
-	SDL_Rect sb = settings_button(scr);
-	float px = ui_px(scr);
-	int w = px * 38;
-	return (SDL_Rect) { sb.x - px * 3 - w, sb.y, w, sb.h };
-}
-
 /* square button left of that: switches between list and grid */
 static SDL_Rect view_button(int scr) {
-	SDL_Rect gb = games_button(scr);
+	/* 0.6.5: no "All/Supported" button in the top bar (show_all lives
+	 * in Settings > Games); view/theme sit left of Settings. */
+	SDL_Rect sb = settings_button(scr);
 	float px = ui_px(scr);
-	return (SDL_Rect) { gb.x - px * 3 - gb.h, gb.y, gb.h, gb.h };
+	return (SDL_Rect) { sb.x - px * 3 - sb.h, sb.y, sb.h, sb.h };
 }
 
 /* square button left of the list / grid one: the dark or light theme */
@@ -1714,19 +1897,12 @@ static void draw_theme_button(int scr) {
 		int c = r * 62 / 100;
 		ui_fill_round(scr, (SDL_Rect) { cx - c, cy - c, c * 2, c * 2 }, ink, c);
 		int d = SDL_max(2, r * 4 / 10), far = r * 105 / 100, near = r * 75 / 100;
-		for (int i = 0; i < 8; ++i) {
+		for (int i = 0; i < 9; ++i) {
 			static const int dx[8] = { 1, 1, 0, -1, -1, -1, 0, 1 }, dy[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
 			int k = (dx[i] && dy[i]) ? near * 7 / 10 + d / 2 : far;
 			ui_fill_round(scr, (SDL_Rect) { cx + dx[i] * k - d / 2, cy + dy[i] * k - d / 2, d, d }, ink, d / 2);
 		}
 	}
-}
-
-static void draw_games_button(const Config* cfg, int scr) {
-	SDL_Rect b = games_button(scr);
-	float px = ui_px(scr);
-	ui_key(scr, b, px * 3, KEY_PLAIN);
-	label_fit(scr, b.x + b.w / 2, b.y + b.h / 2, px * 5, b.w - px * 2, b.h, cfg->showAll ? tr("All") : tr("Supported"));
 }
 
 /* What the button does next: four squares (in the list: switch to two
@@ -1774,7 +1950,8 @@ static void save_library_cfg(const Config* cfg) {
 	snprintf(file, sizeof(file), "%s/library.cfg", cfg->stateDir);
 	FILE* f = fopen(file, "w");
 	if (!f) return;
-	fprintf(f, "# written by the game list\nlibrary_view = %s\nlibrary_sort = %s\n", view_name(), sortMode == 1 ? "recent" : "alpha");
+	fprintf(f, "# written by the game list\nlibrary_view = %s\nlibrary_sort = %s\n", view_name(),
+	        filterMode == 1 ? "recent" : filterMode == 3 ? "nds" : "gb");
 	/* (Settings > Save States: shared with RetroArch or not, issue #39) */
 	fprintf(f, "state_folder = %s\n", strcmp(cfg->stateFolder, "retroarch") ? "gbads" : "retroarch");
 	/* (Settings > RetroArch's Folder: one chosen by hand, or empty: found from RetroArch's settings) */
@@ -1784,7 +1961,7 @@ static void save_library_cfg(const Config* cfg) {
 	/* (Settings > System > Show ROM Path) */
 	fprintf(f, "show_rom_path = %d\n", SDL_clamp(cfg->romPath, 0, 4));
 #ifdef __ANDROID__
-	fprintf(f, "rom_dir = %s\n", cfg->romDir);
+	fprintf(f, "rom_dir = %s\nnds_dir = %s\n", cfg->romDir, cfg->ndsFolder);
 	/* (Settings > Folders; empty: next to the games) */
 	fprintf(f, "save_dir = %s\nsave_ext = %s\n", cfg->saveDir, cfg->saveExt[0] ? cfg->saveExt : "sav");
 #endif
@@ -1808,7 +1985,7 @@ static void toggle_view(Config* cfg) {
 static int resort(const Config* cfg, int sel) {
 	char keep[1024] = "";
 	if (sel >= 0 && sel < nGames) snprintf(keep, sizeof(keep), "%s", games[sel].path);
-	sort_games(cfg);
+	apply_filter(cfg);
 	free_tiles();
 	thumbFor = -2;
 	for (int i = 0; i < nGames; ++i)
@@ -1817,8 +1994,10 @@ static int resort(const Config* cfg, int sel) {
 }
 
 static int set_sort(Config* cfg, int mode, int sel) {
-	sortMode = mode;
-	snprintf(cfg->librarySort, sizeof(cfg->librarySort), "%s", mode == 1 ? "recent" : "alpha");
+	sortMode = filterMode = mode;
+	if (mode < 1 || mode > 3) mode = 2;
+	snprintf(cfg->librarySort, sizeof(cfg->librarySort), "%s",
+	         mode == 1 ? "recent" : mode == 3 ? "nds" : "gb");
 	save_library_cfg(cfg);
 	return resort(cfg, sel);
 }
@@ -1830,7 +2009,7 @@ static int toggle_fav(const Config* cfg, int sel) {
 	return resort(cfg, sel);
 }
 
-/* Can GBA DS write where it keeps its files (states, logos, screenshots)?
+/* Can ManandEmu write where it keeps its files (states, logos, screenshots)?
  * Checked once a run; when it can't, the game list's header says so
  * instead of everything failing quietly. */
 static char storageMsg[256];
@@ -1887,11 +2066,12 @@ static void draw_list(Config* cfg, int scr, int sel, int scroll) {
 				draw_brand(scr, games[i].flag, right - fw, t.y + (t.h - fh) / 2, fh);
 				right -= fw + px * 4;
 			}
-			if (!games[i].supported && cfg->showAll) {
-				int tagW = ui_label_width(scr, px * 4, "Single screen only") + px * 6;
+			if (games[i].nds || (!games[i].supported && cfg->showAll)) {
+				const char* tag = games[i].nds ? "NDS" : "Single screen only";
+				int tagW = ui_label_width(scr, px * 4, tag) + px * 6;
 				SDL_Rect tg = { right - tagW, t.y + (t.h - px * 11) / 2, tagW, px * 11 };
 				ui_fill_round(scr, tg, C_TAG, px * 2);
-				ui_label(scr, tg.x + tg.w / 2, tg.y + tg.h / 2, px * 4, "Single screen only", C_TEXT);
+				ui_label(scr, tg.x + tg.w / 2, tg.y + tg.h / 2, px * 4, tag, C_TEXT);
 				right -= tagW + px * 4;
 			}
 			char line[300];
@@ -1900,6 +2080,7 @@ static void draw_list(Config* cfg, int scr, int sel, int scroll) {
 			continue;
 		}
 		int s = tile_slot(i);
+		if (!tileTried[s] && games[i].nds) tileTried[s] = true, tileGame[s] = i; /* (name tile) */
 		if (!tileTried[s]) {
 			tileTried[s] = true;
 			tileGame[s] = i;
@@ -1920,7 +2101,7 @@ static void draw_list(Config* cfg, int scr, int sel, int scroll) {
 			if (h > ah) h = ah, w = tileLogoW[s] * ah / tileLogoH[s];
 			SDL_Rect a = { t.x + (t.w - w) / 2, t.y + (t.h - h) / 2, w, h };
 			ui_image(scr, tileLogo[s], tileLogoW[s], tileLogoH[s], "stretch", &a);
-		} else if (games[i].supported && extracting) {
+		} else if (games[i].supported && !games[i].nds && extracting) {
 			ui_label(scr, t.x + t.w / 2, t.y + t.h / 2, px * 4, "Loading thumbnail...", C_DIM);
 		} else {
 			/* no logo to be had (no map profile, or extraction failed): the name */
@@ -1934,11 +2115,12 @@ static void draw_list(Config* cfg, int scr, int sel, int scroll) {
 			int fw = brandH[games[i].flag] ? brandW[games[i].flag] * fh / brandH[games[i].flag] : 0;
 			draw_brand(scr, games[i].flag, t.x + t.w - fw - px * 3, t.y + t.h - fh - px * 3, fh);
 		}
-		if (!games[i].supported && cfg->showAll) {
-			int tagW = ui_label_width(scr, px * 4, "Single screen only") + px * 6;
+		if (games[i].nds || (!games[i].supported && cfg->showAll)) {
+			const char* tag = games[i].nds ? "NDS" : "Single screen only";
+			int tagW = ui_label_width(scr, px * 4, tag) + px * 6;
 			SDL_Rect tg = { t.x + t.w - tagW - px * 3, t.y + px * 3, tagW, px * 11 };
 			ui_fill_round(scr, tg, C_TAG, px * 2);
-			ui_label(scr, tg.x + tg.w / 2, tg.y + tg.h / 2, px * 4, "Single screen only", C_TEXT);
+			ui_label(scr, tg.x + tg.w / 2, tg.y + tg.h / 2, px * 4, tag, C_TEXT);
 		}
 	}
 	draw_sort_bar(scr, &g, scroll);
@@ -1956,7 +2138,6 @@ static void draw_list(Config* cfg, int scr, int sel, int scroll) {
 	}
 	draw_theme_button(scr);
 	draw_view_button(scr);
-	draw_games_button(cfg, scr);
 	ui_key(scr, sb, px * 3, KEY_PLAIN);
 	label_fit(scr, sb.x + sb.w / 2, sb.y + sb.h / 2, px * 5, sb.w - px * 4, sb.h, tr("Settings"));
 }
@@ -1966,7 +2147,7 @@ static void draw_list(Config* cfg, int scr, int sel, int scroll) {
 static char settingsMsg[320];
 
 /* HOME held as the list opened (the close-game hotkey, HOME + B): letting go of it isn't a press
- * here, or it would quit GBA DS (or back out of a screen) the moment a game closed. */
+ * here, or it would quit ManandEmu (or back out of a screen) the moment a game closed. */
 static bool homeCarried;
 static bool home_released(void) {
 	return btn_released(B_HOME) && !homeCarried;
@@ -1976,9 +2157,9 @@ static bool updatesNotice; /* opened by an automatic check */
 static int updatesSel;
 
 /* Settings > System: a column of rows, each with its note beside Back (settings_rows says which).
- * Linux: Language, Updates, Save States | RetroArch's State Folder, GBA DS in BananaOS's list or in
+ * Linux: Language, Updates, Save States | RetroArch's State Folder, ManandEmu in BananaOS's list or in
  * EmulationStation where there's one (not in a side build), GBA BIOS, Show ROM Path, Reset | Delete.
- * Android: Language, Updates, GBA DS in ES-DE, Folders, Save States | RetroArch's State Folder,
+ * Android: Language, Updates, ManandEmu in ES-DE, Folders, Save States | RetroArch's State Folder,
  * RetroAchievements, RAOfflineProxy (while installed or allowed), Rotation (one display), GBA BIOS, Show ROM Path, Reset | Delete. (Map Buttons and
  * Hotkeys are Controls' rows; Performance is Speed and sound's.) */
 #define SETTINGS_MAX 14 /* (Android's thirteen at most, with room) */
@@ -2013,7 +2194,7 @@ static void bios_switch(Config* cfg) {
 	bios_file(cfg, file, sizeof(file));
 	if (cfg->gbaBios) {
 		cfg->gbaBios = false;
-		snprintf(settingsMsg, sizeof(settingsMsg), "%s", tr("Off: games start with GBA DS's built-in BIOS again."));
+		snprintf(settingsMsg, sizeof(settingsMsg), "%s", tr("Off: games start with ManandEmu's built-in BIOS again."));
 	} else {
 		char dir[1100];
 		snprintf(dir, sizeof(dir), "%s/bios", cfg->assetDir);
@@ -2024,7 +2205,7 @@ static void bios_switch(Config* cfg) {
 			snprintf(settingsMsg, sizeof(settingsMsg), "%s", tr("On: games start with your BIOS from now on. A state saved with the other BIOS may not load."));
 		} else {
 			snprintf(settingsMsg, sizeof(settingsMsg), "%s",
-			         st == BIOS_FILE_MISSING ? tr("Still off: put your GBA BIOS in the bios folder of GBA DS's data folder, named gba_bios.bin.")
+			         st == BIOS_FILE_MISSING ? tr("Still off: put your GBA BIOS in the bios folder of ManandEmu's data folder, named gba_bios.bin.")
 			         : st == BIOS_FILE_SIZE  ? tr("Still off: gba_bios.bin isn't a GBA BIOS (it should be 16 KB).")
 			         : st == BIOS_FILE_BROKEN ? tr("Still off: that is a known broken BIOS dump.")
 			                                  : tr("Still off: gba_bios.bin isn't a GBA BIOS."));
@@ -2043,9 +2224,9 @@ static const char* bios_note(const Config* cfg, SDL_Color* col) {
 			*col = C_GOLD;
 			return tr("gba_bios.bin can't be used now, so games run with the built-in BIOS. Put it back in the bios folder.");
 		}
-		return tr("Games start with the GBA BIOS in gba_bios.bin, in the bios folder of GBA DS's data folder.");
+		return tr("Games start with the GBA BIOS in gba_bios.bin, in the bios folder of ManandEmu's data folder.");
 	}
-	return tr("Use your own GBA BIOS (gba_bios.bin, in the bios folder of GBA DS's data folder) instead of the built-in one. Only needed for save states made with one.");
+	return tr("Use your own GBA BIOS (gba_bios.bin, in the bios folder of ManandEmu's data folder) instead of the built-in one. Only needed for save states made with one.");
 }
 
 /* System's Show ROM Path row: the selected game's file under the preview's hints (draw_path_text), and the
@@ -2084,7 +2265,7 @@ static void settings_rows(const Config* cfg) {
 	nRows = 0;
 	rowKind[nRows++] = ROW_LANGUAGE;
 	rowKind[nRows++] = ROW_UPDATES;
-	/* ES-DE's folder found: GBA DS in its emulator list (esde.c) */
+	/* ES-DE's folder found: ManandEmu in its emulator list (esde.c) */
 	if (esde_present()) rowKind[nRows++] = ROW_ESDE;
 	for (size_t i = 0; i < sizeof(android) / sizeof(android[0]); ++i) {
 		rowKind[nRows++] = android[i];
@@ -2259,20 +2440,45 @@ static void draw_system_note(int scr, const SettingsGeom* g, const char* text, S
  * The rows come from config.c's settings table; a change is kept in
  * states/prefs.cfg, for all games (a game's own file is for the pause menu).
  * System is the older panel (above). */
-enum { SP_HOME = -1, SP_SYSTEM = 6, SP_COUNT = 7 };
+/* ManandEmu: 8 home tiles (7 categories + Back, as upstream). Screens has
+ * three sub-pages (General / Second Screen / Learning Screen); the old
+ * Second Screen slot is Core Settings (GBA / melonDS). Sub-pages are
+ * setPages entries too, reached by "@..." rows; setParent remembers the
+ * way back. No page shares a setting key with another core's page. */
+enum { SP_HOME = -1, SP_GAMES, SP_DISPLAY, SP_SCREENS, SP_CONTROLS, SP_SPEED, SP_CORE,
+       SP_GENERAL, SP_SECOND, SP_LEARNING, SP_GBACORE, SP_NDSCORE, SP_SYSTEM, SP_COUNT };
+#define SP_HOME_TILES 8 /* Games Display / Screens Controls / Speed Core / System Back */
+static const int homeTiles[SP_HOME_TILES] = { SP_GAMES, SP_DISPLAY, SP_SCREENS, SP_CONTROLS,
+                                              SP_SPEED, SP_CORE, SP_SYSTEM, -2 /* Back */ };
 typedef struct {
 	const char* name;
 	const char* sub;
-	const char* keys[20];
+	const char* keys[24];
 } SetPage;
 static const SetPage setPages[SP_SYSTEM] = {
-	{ N_("Games"), N_("Which games, names, saving"), { "show_all", "name_tags", "save_on_quit", "auto_load", "custom_logos", "quick_bar_hint" } },
+	{ N_("Games"), N_("Which games, names, saving"), { "@rescan", "show_all", "name_tags", "save_on_quit", "auto_load", "custom_logos", "quick_bar_hint" } },
 	{ N_("Display"), N_("Scale, shader, theme, color"), { "scale", "map_scale", "gb_size", "gb_scale", "gb_palette", "gb_dual", "gb_border", "gb_correction", "gb_ghosting", "gb_shader", "shader", "lcd_strength", "color_correction", "lcd_ghosting", "smooth", "theme", "accent" } },
-	{ "Screens", N_("Placement, overlays"), { "one_screen", "swap", "single_layout", "single_size", "pad_cover", "screen_match", "screen_placement", "overlays", "overlay_screens", "bezel_logo", "brightness_top", "brightness_bottom" } },
-	{ "Controls", N_("Stick, buttons, hotkeys"), { "@map", "@hotkeys", "left_stick_dpad", "ab_swap", "button_right", "button_bottom", "button_top", "button_left", "button_l", "button_r", "button_dpad_up", "button_dpad_down", "button_dpad_left", "button_dpad_right", "turbo_rate", "rumble_strength", "game_boy_player", "pause_menu" } },
+	{ "Screens", "General, second, learning", { "@general", "@second", "@learning" } },
+	{ "Controls", N_("Stick, buttons, hotkeys"), { "@map", "@hotkeys-gba", "@hotkeys-nds", "touch_overlay", "learn_combo_button", "left_stick_dpad", "ab_swap", "button_right", "button_bottom", "button_top", "button_left", "button_l", "button_r", "button_dpad_up", "button_dpad_down", "button_dpad_left", "button_dpad_right", "turbo_rate", "rumble_strength", "game_boy_player", "pause_menu" } },
 	{ N_("Speed and sound"), N_("Rewind, fast forward"), { "show_fps", "match_display", "frame_buffer", "rewind", "rewind_seconds", "fast_forward", "ff_mute", "ff_rewind_signs", "audio_latency", "performance", "cpu_boost" } },
-	{ "Second screen", N_("The map and the logo"), { "map", "logo_background", "map_interval", "toggle", "auto_rotate", "toggle_button", "pinball_live" } },
+	{ "Core Settings", "GBA and melonDS cores", { "@gba-core", "@melonds-core" } },
+	{ "General", "Placement, layout", { "single_screen", "active_screen", "third_screen", "one_screen", "swap", "single_layout", "single_size", "pad_cover", "screen_match", "screen_placement", "brightness_top", "brightness_bottom" } },
+	{ "Second Screen", N_("The map and the logo"), { "map", "logo_background", "map_interval", "toggle", "auto_rotate", "toggle_button", "pinball_live", "overlays", "overlay_screens", "bezel_logo" } },
+	{ "Learning Screen", "OCR, translation, Anki", { "@learn-api", "learn_ocr_engine", "learn_furigana", "learn_api_provider", "learn_api_endpoint", "learn_anki_deck", "learn_history", "learn_auto_scan", "learn_source_lang", "learn_api_daily_limit" } },
+	{ "GBA Core Settings", "mGBA core tweaks", { "gba_scaling_hack", "gba_shader_hack", "cpu_boost", "game_boy_player", "gb_dual", "show_fps" } },
+	{ "melonDS Core Settings", "NDS core tweaks", { "nds_core", "nds_scaling_hack", "nds_shader_hack", "single_screen", "third_screen", "nds_layout", "nds_controls", "nds_opacity", "nds_threaded", "nds_jit", "show_fps" } },
 };
+static int setParent = SP_HOME; /* the page a sub-page returns to */
+static int set_page_icon(int page) {
+	switch (page) {
+	case SP_GAMES: case SP_GBACORE: return 0;
+	case SP_DISPLAY: case SP_LEARNING: return 1;
+	case SP_SCREENS: case SP_GENERAL: case SP_NDSCORE: return 2;
+	case SP_CONTROLS: return 3;
+	case SP_SPEED: return 4;
+	default: return 5; /* Core Settings, Second Screen: the map picture */
+	}
+}
 static int setPage = SP_HOME; /* SP_HOME, a category, or SP_SYSTEM (the older panel) */
 static int setSel;
 #define SET_VIS 8 /* most rows shown at once: more scroll */
@@ -2291,7 +2497,7 @@ static bool setRescan; /* the games shown changed: list them again */
  * (ids[i] is "@map" or "@hotkeys") */
 static int page_settings(int page, const Setting** out, const char** ids) {
 	int n = 0;
-	for (int i = 0; i < 20 && setPages[page].keys[i]; ++i) {
+	for (int i = 0; i < 24 && setPages[page].keys[i]; ++i) {
 		const char* k = setPages[page].keys[i];
 		const Setting* st = k[0] == '@' ? NULL : config_setting(k);
 		if (k[0] != '@' && (!st || (!strcmp(st->key, "performance") && !clocks_available()))) continue;
@@ -2305,8 +2511,46 @@ static int page_settings(int page, const Setting** out, const char** ids) {
 }
 
 static void page_action(Config* cfg, const char* id) {
-	if (!strcmp(id, "@map")) mapper_run(cfg);
-	else if (!strcmp(id, "@hotkeys")) hotkeys_run(cfg);
+	if (!strcmp(id, "@rescan")) { forceRescan = true; setRescan = true; }
+	else if (!strcmp(id, "@map")) mapper_run(cfg);
+	else if (!strcmp(id, "@hotkeys") || !strcmp(id, "@hotkeys-gba")) hotkeys_run_core(cfg, 0);
+	else if (!strcmp(id, "@hotkeys-nds")) hotkeys_run_core(cfg, 1);
+	else if (!strcmp(id, "@learn-api")) {
+#ifdef __ANDROID__
+		android_learn_setup();
+#endif
+	}
+	else {
+		int page = !strcmp(id, "@general") ? SP_GENERAL : !strcmp(id, "@second") ? SP_SECOND
+		         : !strcmp(id, "@learning") ? SP_LEARNING : !strcmp(id, "@gba-core") ? SP_GBACORE
+		         : !strcmp(id, "@melonds-core") ? SP_NDSCORE : SP_HOME;
+		if (page != SP_HOME) setParent = setPage, setPage = page, setSel = 0, setTop = 0;
+	}
+}
+static const char* page_row_label(const char* id) {
+	return !strcmp(id, "@rescan") ? "Refresh / Rescan Library" : !strcmp(id, "@map") ? "Map buttons" : !strcmp(id, "@hotkeys-gba") ? "Hotkeys (GB Family)"
+	     : !strcmp(id, "@hotkeys-nds") ? "Hotkeys (Nintendo DS)"
+	     : !strcmp(id, "@learn-api") ? "API key, test & daily limit"
+	     : !strcmp(id, "@general") ? "General" : !strcmp(id, "@second") ? "Second Screen"
+	     : !strcmp(id, "@learning") ? "Learning Screen" : !strcmp(id, "@gba-core") ? "GBA Core Settings"
+	     : "melonDS Core Settings";
+}
+static const char* page_row_note(const char* id) {
+	return !strcmp(id, "@rescan") ? "Scan the ROM folders again now. Normally the list loads instantly from cache."
+	     : !strcmp(id, "@map") ? N_("Sets which of this device's buttons does what.")
+	     : !strncmp(id, "@hotkeys", 8) ? "Per-core shortcuts (hk_gba_* / hk_nds_* in prefs.cfg): the hotkey button held with another."
+	     : !strcmp(id, "@learn-api") ? "Enter the API key (masked, Show/Hide), test the connection, see today's quota."
+	     : !strcmp(id, "@general") ? "The main screens: layout, placement, brightness."
+	     : !strcmp(id, "@second") ? "The map and logo screen: size, pages, overlays."
+	     : !strcmp(id, "@learning") ? "Japanese learning in-game (Third Screen): OCR, furigana, translation API, Anki export, history."
+	     : !strcmp(id, "@gba-core") ? "Tweaks for the GBA (mGBA) core."
+	     : "Tweaks for the Nintendo DS (melonDS) core. Its games folder is in System > Folders.";
+}
+/* Back from a settings page: to its parent, else to the home tiles */
+static void set_go_back(void) {
+	if (setParent != SP_HOME) setSel = 0, setPage = setParent, setParent = SP_HOME;
+	else setSel = setPage < SP_CORE + 1 ? setPage : 0, setPage = SP_HOME;
+	setTop = 0;
 }
 
 /* the panel, as the older Settings has it */
@@ -2320,7 +2564,7 @@ static SDL_Rect set_panel(int scr) {
 static SDL_Rect set_tile(int scr, int i) {
 	int px = (int) ui_px(scr);
 	SDL_Rect p = set_panel(scr);
-	int top = p.y + px * 22, gap = px * 4, rows = 4;
+	int top = p.y + px * 22, gap = px * 4, rows = 4; /* 7 categories + Back */
 	int w = (p.w - px * 12 - gap) / 2, h = (p.y + p.h - px * 6 - top - gap * (rows - 1)) / rows;
 	return (SDL_Rect) { p.x + px * 6 + (i % 2) * (w + gap), top + (i / 2) * (h + gap), w, h };
 }
@@ -2391,14 +2635,16 @@ static int home_word_w(int font, int cap, const char* text) {
 }
 
 static const char* home_name(int i) {
-	return i < SP_SYSTEM ? setPages[i].name : i == SP_SYSTEM ? "System" : "Back";
+	int page = homeTiles[i];
+	return page >= 0 && page < SP_SYSTEM ? setPages[page].name : page == SP_SYSTEM ? "System" : "Back";
 }
 
 static const char* home_sub(int i) {
+	int page = homeTiles[i];
 #ifdef __ANDROID__
-	if (i == SP_SYSTEM) return N_("Folders, accounts, updates");
+	if (page == SP_SYSTEM) return N_("Folders, accounts, updates");
 #endif
-	return i < SP_SYSTEM ? setPages[i].sub : i == SP_SYSTEM ? N_("Updates, integrations"): NULL;
+	return page >= 0 && page < SP_SYSTEM ? setPages[page].sub : page == SP_SYSTEM ? N_("Updates, integrations"): NULL;
 }
 
 static float home_tall_unit(int scr) {
@@ -2413,9 +2659,9 @@ static float home_tall_unit(int scr) {
 	for (; tp > 2; tp *= 0.9f) {
 		int tw = t.w - tp * 10, is = SDL_min(t.h * 3 / 10, (int) (tp * 18));
 		bool fits = true;
-		for (int i = 0; i < 8 && fits; ++i) {
+		for (int i = 0; i < SP_HOME_TILES && fits; ++i) {
 			const char *name = home_name(i), *sub = home_sub(i);
-			int total = (i <= SP_SYSTEM ? is + (int) (tp * 3) : 0) + ui_font_wrap_height(TF_BOLD, tw, tp * 6, name) + (sub ? ui_font_wrap_height(TF_BODY, tw, tp * 4, sub) : 0);
+			int total = (homeTiles[i] >= 0 ? is + (int) (tp * 3) : 0) + ui_font_wrap_height(TF_BOLD, tw, tp * 6, name) + (sub ? ui_font_wrap_height(TF_BODY, tw, tp * 4, sub) : 0);
 			fits = total <= t.h - tp * 8 && home_word_w(TF_BOLD, tp * 6, name) <= tw && (!sub || home_word_w(TF_BODY, tp * 4, sub) <= tw);
 		}
 		if (fits) break;
@@ -2430,8 +2676,8 @@ static void draw_set_home(int scr, int sel) {
 	SDL_Rect p = set_panel(scr);
 	ui_dim(scr, 200);
 	ui_fill_round(scr, p, C_HEADER, px * 4);
-	draw_set_heading(scr, p, "GBA DS Settings", -1);
-	for (int i = 0; i < 8; ++i) {
+	draw_set_heading(scr, p, "ManandEmu Settings", -1);
+	for (int i = 0; i < SP_HOME_TILES; ++i) {
 		SDL_Rect t = set_tile(scr, i);
 		ui_key(scr, t, px * 3, i == sel ? KEY_SEL : KEY_PLAIN);
 		const char *name = home_name(i), *sub = home_sub(i);
@@ -2440,7 +2686,7 @@ static void draw_set_home(int scr, int sel) {
 		 * width, all left-aligned and centred as a block (issue #108: beside the
 		 * picture they were cut off there, with room to spare below) */
 		if (t.w < t.h * 2) {
-			int hasIcon = i <= SP_SYSTEM;
+			int hasIcon = homeTiles[i] >= 0;
 			float tp = home_tall_unit(scr);
 			int x0 = t.x + tp * 5, tw = t.w - tp * 10, gap = tp * 3, nameCap = tp * 6, subCap = tp * 4;
 			int is = SDL_min(t.h * 3 / 10, (int) (tp * 18));
@@ -2449,7 +2695,7 @@ static void draw_set_home(int scr, int sel) {
 			int y = t.y + (t.h - total) / 2;
 			if (hasIcon) {
 				SDL_Rect ib = { x0, y, is, is };
-				game_page_icon(scr, i == SP_SYSTEM ? GAME_ICON_SYSTEM : i, ib, i == sel || !ui_theme_light() ? C_TEXT : ui_key_ink(), ui_key_mid(i == sel ? KEY_SEL : KEY_PLAIN));
+				game_page_icon(scr, homeTiles[i] == SP_SYSTEM ? GAME_ICON_SYSTEM : set_page_icon(homeTiles[i]), ib, i == sel || !ui_theme_light() ? C_TEXT : ui_key_ink(), ui_key_mid(i == sel ? KEY_SEL : KEY_PLAIN));
 				y += is + gap;
 			}
 			y = ui_font_wrap(scr, TF_BOLD, x0, y, tw, nameCap, name, C_TEXT);
@@ -2458,9 +2704,9 @@ static void draw_set_home(int scr, int sel) {
 		}
 		/* the pause menu's picture (not on Back), then the text, all left-aligned in the button */
 		int iw = t.h * 6 / 10, gap = px * 3, x0 = t.x + px * 5, tx = x0 + iw + gap;
-		if (i <= SP_SYSTEM) {
+		if (homeTiles[i] >= 0) {
 			SDL_Rect ib = { x0, t.y, iw, t.h };
-			game_page_icon(scr, i == SP_SYSTEM ? GAME_ICON_SYSTEM : i, ib, i == sel || !ui_theme_light() ? C_TEXT : ui_key_ink(), ui_key_mid(i == sel ? KEY_SEL : KEY_PLAIN));
+			game_page_icon(scr, homeTiles[i] == SP_SYSTEM ? GAME_ICON_SYSTEM : set_page_icon(homeTiles[i]), ib, i == sel || !ui_theme_light() ? C_TEXT : ui_key_ink(), ui_key_mid(i == sel ? KEY_SEL : KEY_PLAIN));
 		}
 		int tw = t.x + t.w - px * 5 - tx; /* (the room for the text; a longer one is set smaller) */
 		ui_font_text(scr, TF_BOLD, tx, t.y + t.h / 2 - (sub ? px * 4 : 0), fit_cap(TF_BOLD, px * 6, tw, name), name, C_TEXT, -1);
@@ -2471,13 +2717,13 @@ static void draw_set_home(int scr, int sel) {
 static void draw_set_page(const Config* cfg, int scr, int page, int sel) {
 	int px = (int) ui_px(scr);
 	SDL_Rect p = set_panel(scr);
-	const Setting* rows[20];
-	const char* ids[20];
+	const Setting* rows[24];
+	const char* ids[24];
 	int n = page_settings(page, rows, ids), nv = setNVis(n);
 	setTop = SDL_clamp(setTop, 0, SDL_max(0, n - SET_VIS));
 	ui_dim(scr, 200);
 	ui_fill_round(scr, p, C_HEADER, px * 4);
-	draw_set_heading(scr, p, setPages[page].name, page);
+	draw_set_heading(scr, p, setPages[page].name, set_page_icon(page));
 	for (int s = 0; s <= nv; ++s) {
 		int i = s == nv ? n : setTop + s;
 		SDL_Rect r = set_row(scr, nv, s);
@@ -2487,7 +2733,7 @@ static void draw_set_page(const Config* cfg, int scr, int page, int sel) {
 			continue;
 		}
 		if (!rows[i]) {
-			ui_font_text(scr, TF_BOLD, r.x + px * 6, r.y + r.h / 2, px * 5, !strcmp(ids[i], "@map") ? "Map buttons" : "Hotkeys", C_TEXT, -1);
+			ui_font_text(scr, TF_BOLD, r.x + px * 6, r.y + r.h / 2, px * 5, page_row_label(ids[i]), C_TEXT, -1);
 			ui_font_text(scr, TF_BOLD, r.x + r.w - px * 6, r.y + r.h / 2, px * 6, "›", i == sel ? C_TEXT : C_DIM, 1);
 			continue;
 		}
@@ -2517,7 +2763,7 @@ static void draw_set_page(const Config* cfg, int scr, int page, int sel) {
 	bool fGrey = false;
 	const char* fNote = sel < n && rows[sel] && !strcmp(rows[sel]->key, "smooth") ? ui_filter_note(cfg->filter, &fGrey) : NULL;
 	const char* note = sel >= n ? NULL : fNote ? fNote : shader_row_off(rows[sel]) ? N_("Off while an upscaling filter is on") : rows[sel] ? rows[sel]->note
-	                 : !strcmp(ids[sel], "@map") ? N_("Sets which of this device's buttons does what."): N_("Sets the shortcuts: the hotkey button held with another.");
+	                 : page_row_note(ids[sel]);
 	if (note) {
 		set_notes(scr, p, set_row(scr, nv, nv), note, C_DIM, TF_BODY, NULL, C_DIM, TF_BODY);
 	}
@@ -2525,7 +2771,7 @@ static void draw_set_page(const Config* cfg, int scr, int page, int sel) {
 
 /* a setting changed in the menu: kept in prefs.cfg (for all games) and put to use */
 static void setting_changed(Config* cfg, const Setting* st) {
-	char lines[2][2][24];
+	char lines[2][2][160];
 	const char* kv[2][2];
 	int n = config_setting_lines(cfg, st, lines);
 	for (int i = 0; i < n; ++i) kv[i][0] = lines[i][0], kv[i][1] = lines[i][1];
@@ -2617,17 +2863,18 @@ static void system_action(Config* cfg, int row) {
 
 /* one frame of input for the pages; false when Settings should close */
 static bool settings_pages_input(Config* cfg, int ls) {
-	const Setting* rows[20];
-	const char* ids[20];
+	const Setting* rows[24];
+	const char* ids[24];
 	int n = setPage >= 0 && setPage < SP_SYSTEM ? page_settings(setPage, rows, ids) : 0;
 	bool back = btn_pressed(B_B) || btn_pressed(B_SELECT) || home_released();
 	if (setPage == SP_HOME) {
-		if (btn_pressed(B_DOWN)) setSel = (setSel + 2) % 8;
-		if (btn_pressed(B_UP)) setSel = (setSel + 6) % 8;
+		if (btn_pressed(B_DOWN)) setSel = (setSel + 2) % SP_HOME_TILES;
+		if (btn_pressed(B_UP)) setSel = (setSel + SP_HOME_TILES - 2) % SP_HOME_TILES;
 		if (btn_pressed(B_RIGHT) || btn_pressed(B_LEFT)) setSel ^= 1;
 		if (btn_pressed(B_A) || btn_pressed(B_START)) {
-			if (setSel == 7) return false;
-			setPage = setSel;
+			if (homeTiles[setSel] < 0) return false;
+			setPage = homeTiles[setSel];
+			setParent = SP_HOME;
 			setSel = 0;
 			setTop = 0;
 			if (setPage == SP_SYSTEM) settings_rows(cfg), confirmRow = -1;
@@ -2641,13 +2888,13 @@ static bool settings_pages_input(Config* cfg, int ls) {
 		if (btn_pressed(B_LEFT)) dir = -1;
 		if (btn_pressed(B_RIGHT) || btn_pressed(B_A) || btn_pressed(B_START)) dir = 1;
 		if (setSel == n) {
-			if (dir && !btn_pressed(B_LEFT) && !btn_pressed(B_RIGHT)) setPage = SP_HOME, setSel = 0;
+			if (dir && !btn_pressed(B_LEFT) && !btn_pressed(B_RIGHT)) set_go_back();
 		} else if (!rows[setSel]) {
 			if (dir > 0) page_action(cfg, ids[setSel]);
 		} else if (dir && !shader_row_off(rows[setSel]) && config_setting_step(cfg, rows[setSel], dir)) {
 			setting_changed(cfg, rows[setSel]);
 		}
-		if (back) setSel = setPage, setPage = SP_HOME;
+		if (back) set_go_back();
 	}
 	Pointer pt;
 	while (ui_next_pointer(&pt)) {
@@ -2663,13 +2910,14 @@ static bool settings_pages_input(Config* cfg, int ls) {
 		SDL_Rect panel = set_panel(ls);
 		if (setPage == SP_HOME) {
 			int hit = -1;
-			for (int i = 0; i < 8; ++i) {
+			for (int i = 0; i < SP_HOME_TILES; ++i) {
 				SDL_Rect t = set_tile(ls, i);
 				if (SDL_PointInRect(&q, &t)) hit = i;
 			}
-			if (hit == 7 || (hit < 0 && !SDL_PointInRect(&q, &panel))) return false;
+			if ((hit >= 0 && homeTiles[hit] < 0) || (hit < 0 && !SDL_PointInRect(&q, &panel))) return false;
 			if (hit >= 0) {
-				setPage = hit;
+				setPage = homeTiles[hit];
+				setParent = SP_HOME;
 				setSel = 0;
 				setTop = 0;
 				if (setPage == SP_SYSTEM) settings_rows(cfg), confirmRow = -1;
@@ -2678,12 +2926,8 @@ static bool settings_pages_input(Config* cfg, int ls) {
 		}
 		int nv = setNVis(n);
 		SDL_Rect b = set_row(ls, nv, nv);
-		if (SDL_PointInRect(&q, &b)) {
-			setSel = setPage, setPage = SP_HOME;
-			continue;
-		}
-		if (!SDL_PointInRect(&q, &panel)) {
-			setSel = setPage, setPage = SP_HOME;
+		if (SDL_PointInRect(&q, &b) || !SDL_PointInRect(&q, &panel)) {
+			set_go_back();
 			continue;
 		}
 		for (int i = setTop; i < setTop + nv; ++i) {
@@ -2703,7 +2947,7 @@ static bool settings_pages_input(Config* cfg, int ls) {
 }
 
 /* Settings > Save States (issue #39): slots 0-9 and the automatic state in
- * GBA DS's own folder, or shared with RetroArch (its own files, in its
+ * ManandEmu's own folder, or shared with RetroArch (its own files, in its
  * folder: a game goes on in either). The folder shown is the selected
  * game's (RetroArch's can depend on the game's). */
 /* a long path's last parts (…/savestates/gba; whole up to 40 characters), for a line of text */
@@ -2728,9 +2972,9 @@ static void states_text(const Config* cfg, char* out, size_t n) {
 	bool compress;
 	bool found = retroarch_state_dir(cfg, states_rom(), dir, sizeof(dir), &compress);
 	if (!found)
-		snprintf(out, n, tr("Slots 0-9 and the resume point are GBA DS's own. To share them, choose RetroArch's state folder."));
+		snprintf(out, n, tr("Slots 0-9 and the resume point are ManandEmu's own. To share them, choose RetroArch's state folder."));
 	else if (strcmp(cfg->stateFolder, "retroarch"))
-		snprintf(out, n, tr("Slots 0-9 and the resume point are GBA DS's own. Shared, they're RetroArch's: %s."), path_tail(dir));
+		snprintf(out, n, tr("Slots 0-9 and the resume point are ManandEmu's own. Shared, they're RetroArch's: %s."), path_tail(dir));
 	else
 		snprintf(out, n, tr("Slots 0-9 and the resume point are RetroArch's (its GBA core set to mGBA): %s."), path_tail(dir));
 }
@@ -2743,11 +2987,11 @@ static void states_dir_pick(Config* cfg) {
 	bool found = retroarch_state_dir(cfg, states_rom(), dir, sizeof(dir), &compress);
 	bool byHand = cfg->raStateDir[0] != 0;
 #ifdef __ANDROID__
-	/* (GBA DS's own picker, which lists folders as files: the storage needs All files access) */
+	/* (ManandEmu's own picker, which lists folders as files: the storage needs All files access) */
 	DIR* top = opendir("/storage/emulated/0");
 	if (!top) {
 		snprintf(settingsMsg, sizeof(settingsMsg), "%s",
-		         tr("GBA DS can't save files there: allow it All files access in Android's settings, or choose another folder."));
+		         tr("ManandEmu can't save files there: allow it All files access in Android's settings, or choose another folder."));
 		return;
 	}
 	closedir(top);
@@ -2765,10 +3009,10 @@ static void states_dir_pick(Config* cfg) {
 			return;
 		}
 #ifdef __ANDROID__
-		/* (another app's own folder: Android 11 and later keep it from GBA DS, All files access or not) */
+		/* (another app's own folder: Android 11 and later keep it from ManandEmu, All files access or not) */
 		if (strstr(chosen, "/Android/data/") || access(chosen, R_OK | W_OK) != 0) {
 			snprintf(settingsMsg, sizeof(settingsMsg), "%s",
-			         tr("GBA DS can't use that folder. In RetroArch, set Settings > Directory > Save States to a folder on your "
+			         tr("ManandEmu can't use that folder. In RetroArch, set Settings > Directory > Save States to a folder on your "
 			            "storage (not in Android/data), then choose it here."));
 			return;
 		}
@@ -2782,12 +3026,12 @@ static void states_dir_pick(Config* cfg) {
 			snprintf(settingsMsg, sizeof(settingsMsg), tr("RetroArch's state folder is found from its settings again: %s."), path_tail(dir));
 		} else {
 			snprintf(cfg->stateFolder, sizeof(cfg->stateFolder), "gbads");
-			snprintf(settingsMsg, sizeof(settingsMsg), tr("RetroArch's settings weren't found, so slots 0-9 and the automatic state are GBA DS's own again."));
+			snprintf(settingsMsg, sizeof(settingsMsg), tr("RetroArch's settings weren't found, so slots 0-9 and the automatic state are ManandEmu's own again."));
 		}
 	}
 	save_library_cfg(cfg);
 	fprintf(stderr, "library: RetroArch's state folder %s%s, states %s\n", cfg->raStateDir[0] ? "chosen: " : "from its settings",
-	        cfg->raStateDir, strcmp(cfg->stateFolder, "retroarch") ? "GBA DS's own" : "shared");
+	        cfg->raStateDir, strcmp(cfg->stateFolder, "retroarch") ? "ManandEmu's own" : "shared");
 }
 /* RetroArch's State Folder's note: the folder, and where it came from */
 static void states_dir_text(const Config* cfg, char* out, size_t n) {
@@ -2816,9 +3060,9 @@ static void states_switch(Config* cfg) {
 	}
 	snprintf(cfg->stateFolder, sizeof(cfg->stateFolder), "%s", shared ? "gbads" : "retroarch");
 	save_library_cfg(cfg);
-	fprintf(stderr, "library: save states %s\n", shared ? "in GBA DS's own folder" : "shared with RetroArch");
+	fprintf(stderr, "library: save states %s\n", shared ? "in ManandEmu's own folder" : "shared with RetroArch");
 	snprintf(settingsMsg, sizeof(settingsMsg), "%s",
-	         shared ? tr("Slots 0-9 and the automatic state are GBA DS's own again. The states saved in RetroArch's folder stay there."): tr("Slots 0-9 and the automatic state are now RetroArch's. GBA DS's own states stay in its folder, for when this is switched back."));
+	         shared ? tr("Slots 0-9 and the automatic state are ManandEmu's own again. The states saved in RetroArch's folder stay there."): tr("Slots 0-9 and the automatic state are now RetroArch's. ManandEmu's own states stay in its folder, for when this is switched back."));
 }
 
 #ifdef __ANDROID__
@@ -2828,7 +3072,7 @@ static void states_switch(Config* cfg) {
  * GbaDsActivity) and kept as a token by ra.c. */
 static bool pickPending, raDialogPending;
 static int pickFor; /* PICK_ROMS, PICK_SAVES or PICK_DATA: what the picker's folder is for */
-enum { PICK_ROMS, PICK_SAVES, PICK_DATA };
+enum { PICK_ROMS, PICK_SAVES, PICK_DATA, PICK_NDS };
 static int settingsMsgRow; /* the row settingsMsg is about: shown in place of its text */
 static bool foldersOpen;
 static int foldersSel;
@@ -2837,7 +3081,7 @@ static bool srm_saves(const Config* cfg) {
 	return !strcmp(cfg->saveExt, "srm");
 }
 
-/* RAOfflineProxy (PR #115): whether the RetroAchievements proxy app RAOfflineProxy may send GBA DS's
+/* RAOfflineProxy (PR #115): whether the RetroAchievements proxy app RAOfflineProxy may send ManandEmu's
  * RetroAchievements requests, sign-in included, to itself. Off: not allowed (asks again before allowing,
  * as whoever sets it gets the sign-in). Allowed: it may set the server (ra.c's override). In Use: it has;
  * choosing it then stops using it and takes the permission back. Shown only while RAOfflineProxy is
@@ -2852,9 +3096,9 @@ static const char* proxy_label(int row) {
 static void proxy_note(char* line, size_t n) {
 	char server[256];
 	if (ra_proxy_server(server, sizeof(server)))
-		snprintf(line, n, tr("RAOfflineProxy gets GBA DS's RetroAchievements requests (%s). Choose to stop using it."), server);
+		snprintf(line, n, tr("RAOfflineProxy gets ManandEmu's RetroAchievements requests (%s). Choose to stop using it."), server);
 	else if (ra_proxy_allowed())
-		snprintf(line, n, "%s", tr("RAOfflineProxy can now ask GBA DS to use it. It hasn't yet. Choose to turn it off."));
+		snprintf(line, n, "%s", tr("RAOfflineProxy can now ask ManandEmu to use it. It hasn't yet. Choose to turn it off."));
 	else
 		snprintf(line, n, "%s", tr("Lets RAOfflineProxy handle RetroAchievements offline. It gets your sign-in, and while allowed so could another app: only if you trust your apps."));
 }
@@ -2884,6 +3128,8 @@ static void folders_text(const Config* cfg, char* line, size_t n) {
 	const char* type = srm_saves(cfg) ? ".srm" : ".sav";
 	if (cfg->saveDir[0]) snprintf(line, n, tr("Games are read from %s (subfolders too). Saves (%s) are kept in %s."), dirs, type, cfg->saveDir);
 	else snprintf(line, n, tr("Games are read from %s (subfolders too). Saves (%s) are kept next to the games."), dirs, type);
+	size_t used = strlen(line);
+	snprintf(line + used, n - used, " Nintendo DS games are read from %s.", cfg->ndsFolder);
 }
 
 static void draw_settings(const Config* cfg, int scr, int sel) {
@@ -2901,9 +3147,9 @@ static void draw_settings(const Config* cfg, int scr, int sel) {
 		labels[i] = k == ROW_LANGUAGE ? lang_label(cfg)
 		          : k == ROW_BIOS    ? bios_label(cfg)
 		          : k == ROW_ROMPATH ? rompath_label(cfg)
-		          : k == ROW_ESDE    ? (esde_integration_on() ? N_("GBA DS in ES-DE: On"): N_("GBA DS in ES-DE: Off"))
+		          : k == ROW_ESDE    ? (esde_integration_on() ? N_("ManandEmu in ES-DE: On"): N_("ManandEmu in ES-DE: Off"))
 		          : k == ROW_FOLDERS ? "Folders"
-		          : k == ROW_STATES  ? (!strcmp(cfg->stateFolder, "retroarch") ? N_("Save States: Shared with RetroArch"): N_("Save States: GBA DS's Own"))
+		          : k == ROW_STATES  ? (!strcmp(cfg->stateFolder, "retroarch") ? N_("Save States: Shared with RetroArch"): N_("Save States: ManandEmu's Own"))
 		          : k == ROW_STATES_DIR ? "RetroArch's State Folder"
 		          : k == ROW_RA      ? raLabel
 		          : k == ROW_RA_PROXY ? proxy_label(i)
@@ -2928,7 +3174,7 @@ static void draw_settings(const Config* cfg, int scr, int sel) {
 		text = rompath_note();
 		break;
 	case ROW_ESDE:
-		text = N_("Makes GBA DS the emulator for Game Boy Advance games in ES-DE. For a game it doesn't support, "
+		text = N_("Makes ManandEmu the emulator for Game Boy Advance games in ES-DE. For a game it doesn't support, "
 		       "choose another in ES-DE (the game's metadata > Alternative emulator).");
 		break;
 	case ROW_RESET:
@@ -2969,7 +3215,7 @@ static void draw_settings(const Config* cfg, int scr, int sel) {
 			snprintf(line, sizeof(line), tr("Switched off in gba-ds.cfg (retroachievements = 0)."));
 		} else {
 			snprintf(line, sizeof(line),
-			         tr("Earn achievements in casual mode with your retroachievements.org account. GBA DS keeps a sign-in token, "
+			         tr("Earn achievements in casual mode with your retroachievements.org account. ManandEmu keeps a sign-in token, "
 			         "not your password."));
 		}
 		text = line;
@@ -3036,7 +3282,7 @@ static void settings_activate(Config* cfg, int row) {
 	}
 }
 
-/* GBA DS can write in dir (made if it isn't there): All files access */
+/* ManandEmu can write in dir (made if it isn't there): All files access */
 static bool can_write_in(const char* dir) {
 	mkdirs(dir);
 	char test[1100];
@@ -3048,7 +3294,7 @@ static bool can_write_in(const char* dir) {
 	return true;
 }
 
-/* GBA DS's own folder (issue #34): where it's moved to at the next start
+/* ManandEmu's own folder (issue #34): where it's moved to at the next start
  * (android_data_setup), data_dir in data-folder.cfg in the app's storage */
 static bool data_folder_wanted(char* out, size_t n) {
 	char record[1100];
@@ -3073,25 +3319,25 @@ static void data_folder_picked(const char* path) {
 	snprintf(to, sizeof(to), "%s", path);
 	snprintf(states, sizeof(states), "%s/states", path);
 	/* a folder with other things in it (Emulators, the storage's own top):
-	 * GBA DS's in a "GBA DS" folder there, not spread among them */
-	if (home && strcmp(path, home) && dir_in_use(path) && stat(states, &st) != 0) snprintf(to, sizeof(to), "%s/GBA DS", path);
+	 * ManandEmu's in a "ManandEmu" folder there, not spread among them */
+	if (home && strcmp(path, home) && dir_in_use(path) && stat(states, &st) != 0) snprintf(to, sizeof(to), "%s/ManandEmu", path);
 	size_t hn = home ? strlen(home) : 0;
 	if (!android_data_record(record, sizeof(record))) {
 		snprintf(settingsMsg, sizeof(settingsMsg), tr("Couldn't keep that choice."));
 	} else if (home && !strcmp(to, home)) {
 		/* (chosen back before the move happened: nothing to move) */
-		kv_set(record, "data_dir", to, "# GBA DS's data folder");
-		snprintf(settingsMsg, sizeof(settingsMsg), tr("GBA DS's files are kept there already."));
+		kv_set(record, "data_dir", to, "# ManandEmu's data folder");
+		snprintf(settingsMsg, sizeof(settingsMsg), tr("ManandEmu's files are kept there already."));
 	} else if (home && !strncmp(to, home, hn) && to[hn] == '/') {
-		snprintf(settingsMsg, sizeof(settingsMsg), tr("That's inside GBA DS's own folder: choose one outside it."));
+		snprintf(settingsMsg, sizeof(settingsMsg), tr("That's inside ManandEmu's own folder: choose one outside it."));
 	} else if (!can_write_in(path)) {
 		snprintf(settingsMsg, sizeof(settingsMsg),
-		         tr("GBA DS can't save files there: allow it All files access in Android's settings, or choose another folder."));
-	} else if (!kv_set(record, "data_dir", to, "# GBA DS's data folder")) {
+		         tr("ManandEmu can't save files there: allow it All files access in Android's settings, or choose another folder."));
+	} else if (!kv_set(record, "data_dir", to, "# ManandEmu's data folder")) {
 		snprintf(settingsMsg, sizeof(settingsMsg), tr("Couldn't keep that choice."));
 	} else {
 		snprintf(settingsMsg, sizeof(settingsMsg),
-		         tr("GBA DS's files go to %s the next time it starts: close GBA DS and open it again."), to);
+		         tr("ManandEmu's files go to %s the next time it starts: close ManandEmu and open it again."), to);
 		fprintf(stderr, "library: data folder to %s at the next start\n", to);
 	}
 }
@@ -3122,10 +3368,17 @@ static bool settings_poll(Config* cfg) {
 		data_folder_picked(path);
 		return false;
 	}
+	if (pickFor == PICK_NDS) {
+		snprintf(cfg->ndsFolder, sizeof(cfg->ndsFolder), "%s", path);
+		save_library_cfg(cfg);
+		snprintf(settingsMsg, sizeof(settingsMsg), tr("Nintendo DS games are read from there."));
+		fprintf(stderr, "library: NDS games in %s\n", path);
+		return true; /* (rescan: the unified list) */
+	}
 	if (pickFor == PICK_SAVES) {
 		if (!can_write_in(path)) {
 			snprintf(settingsMsg, sizeof(settingsMsg),
-			         tr("GBA DS can't save files there: allow it All files access in Android's settings, or choose another folder."));
+			         tr("ManandEmu can't save files there: allow it All files access in Android's settings, or choose another folder."));
 			return false;
 		}
 		snprintf(cfg->saveDir, sizeof(cfg->saveDir), "%s", path);
@@ -3141,18 +3394,18 @@ static bool settings_poll(Config* cfg) {
 
 /* ------------------------------------------------------------ Settings > Folders (Android) */
 
-enum { FB_ROMS, FB_SAVES, FB_BESIDE, FB_TYPE, FB_DATA, FB_BACK };
+enum { FB_ROMS, FB_NDS, FB_SAVES, FB_BESIDE, FB_TYPE, FB_DATA, FB_BACK };
 
 static int folders_buttons(const Config* cfg, int* ids) {
 	int n = 0;
-	ids[n++] = FB_ROMS, ids[n++] = FB_SAVES;
+	ids[n++] = FB_ROMS, ids[n++] = FB_NDS, ids[n++] = FB_SAVES;
 	if (cfg->saveDir[0]) ids[n++] = FB_BESIDE;
 	ids[n++] = FB_TYPE, ids[n++] = FB_DATA, ids[n++] = FB_BACK;
 	return n;
 }
 
 typedef struct {
-	SDL_Rect panel, text, btn[6];
+	SDL_Rect panel, text, btn[7];
 	float px;
 } FoldersGeom;
 
@@ -3175,7 +3428,7 @@ static FoldersGeom folders_geom(int scr, int nb) {
 }
 
 static void draw_folders(const Config* cfg, int scr, int sel) {
-	int ids[6];
+	int ids[7];
 	int nb = folders_buttons(cfg, ids);
 	FoldersGeom g = folders_geom(scr, nb);
 	float px = g.px;
@@ -3184,8 +3437,8 @@ static void draw_folders(const Config* cfg, int scr, int sel) {
 	ui_label(scr, g.panel.x + g.panel.w / 2, g.panel.y + px * 12, px * 6, "Folders", C_TEXT);
 	for (int i = 0; i < nb; ++i) {
 		SDL_Rect b = g.btn[i];
-		const char* label = ids[i] == FB_ROMS   ? N_("Choose ROM folder"): ids[i] == FB_SAVES  ? N_("Choose save folder"): ids[i] == FB_BESIDE ? N_("Keep saves next to the games"): ids[i] == FB_TYPE   ? (srm_saves(cfg) ? N_("Save files: .srm (RetroArch's)"): N_("Save files: .sav"))
-		                  : ids[i] == FB_DATA   ? N_("Choose GBA DS folder"): "Back";
+		const char* label = ids[i] == FB_ROMS   ? N_("Choose ROM folder"): ids[i] == FB_NDS ? "Choose NDS ROM folder": ids[i] == FB_SAVES  ? N_("Choose save folder"): ids[i] == FB_BESIDE ? N_("Keep saves next to the games"): ids[i] == FB_TYPE   ? (srm_saves(cfg) ? N_("Save files: .srm (RetroArch's)"): N_("Save files: .sav"))
+		                  : ids[i] == FB_DATA   ? N_("Choose ManandEmu folder"): "Back";
 		ui_key(scr, b, px * 3, i == sel ? KEY_SEL : KEY_PLAIN);
 		ui_label(scr, b.x + b.w / 2, b.y + b.h / 2, px * 5, label, C_TEXT);
 	}
@@ -3196,14 +3449,14 @@ static void draw_folders(const Config* cfg, int scr, int sel) {
 	if (pickPending) snprintf(line, sizeof(line), tr("Choose a folder in Android's file picker..."));
 	else folders_text(cfg, line, sizeof(line));
 	y = draw_wrapped(scr, tx, y, tw, px, line, C_TEXT);
-	/* GBA DS's own folder, and where it's going */
+	/* ManandEmu's own folder, and where it's going */
 	char want[1024];
 	const char* home = android_home();
 	if (home) {
 		if (data_folder_wanted(want, sizeof(want)) && strcmp(want, home))
-			snprintf(line, sizeof(line), tr("GBA DS's own files (states, settings, cheats, overlays) are in %s, moving to %s at the next start."), home, want);
+			snprintf(line, sizeof(line), tr("ManandEmu's own files (states, settings, cheats, overlays) are in %s, moving to %s at the next start."), home, want);
 		else
-			snprintf(line, sizeof(line), tr("GBA DS's own files (states, settings, cheats, overlays) are in %s."), home);
+			snprintf(line, sizeof(line), tr("ManandEmu's own files (states, settings, cheats, overlays) are in %s."), home);
 		y = draw_wrapped(scr, tx, y + px * 3, tw, px, line, C_TEXT);
 	}
 	if (settingsMsg[0]) y = draw_wrapped(scr, tx, y + px * 3, tw, px, settingsMsg, C_GOLD);
@@ -3216,7 +3469,7 @@ static void draw_folders(const Config* cfg, int scr, int sel) {
 
 /* One step of the Folders panel; false once it's closed. */
 static bool folders_input(Config* cfg, int ls) {
-	int ids[6];
+	int ids[7];
 	int nb = folders_buttons(cfg, ids);
 	if (foldersSel >= nb) foldersSel = nb - 1;
 	int act = -1;
@@ -3237,10 +3490,11 @@ static bool folders_input(Config* cfg, int ls) {
 	if (act >= 0 && act != FB_BACK) settingsMsg[0] = 0;
 	switch (act) {
 	case FB_ROMS:
+	case FB_NDS:
 	case FB_SAVES:
 	case FB_DATA:
 		if (pickPending) break;
-		pickFor = act == FB_ROMS ? PICK_ROMS : act == FB_SAVES ? PICK_SAVES : PICK_DATA;
+		pickFor = act == FB_ROMS ? PICK_ROMS : act == FB_NDS ? PICK_NDS : act == FB_SAVES ? PICK_SAVES : PICK_DATA;
 		if (android_pick_folder()) pickPending = true;
 		else snprintf(settingsMsg, sizeof(settingsMsg), tr("Couldn't open the file picker."));
 		break;
@@ -3249,7 +3503,7 @@ static bool folders_input(Config* cfg, int ls) {
 		save_library_cfg(cfg);
 		snprintf(settingsMsg, sizeof(settingsMsg), tr("Saves will be kept next to the games."));
 		fprintf(stderr, "library: saves next to the games\n");
-		foldersSel = 1;
+		foldersSel = 2;
 		break;
 	case FB_TYPE:
 		snprintf(cfg->saveExt, sizeof(cfg->saveExt), "%s", srm_saves(cfg) ? "sav" : "srm");
@@ -3279,11 +3533,11 @@ static void draw_settings(const Config* cfg, int scr, int sel) {
 		labels[i] = rowKind[i] == ROW_LANGUAGE ? lang_label(cfg)
 		          : rowKind[i] == ROW_BIOS   ? bios_label(cfg)
 		          : rowKind[i] == ROW_ROMPATH ? rompath_label(cfg)
-		          : rowKind[i] == ROW_BANANA ? (banana_integration_on() ? N_("GBA DS in BananaOS's GBA list: On"): N_("GBA DS in BananaOS's GBA list: Off"))
-		          : rowKind[i] == ROW_ES     ? (es_integration_on(cfg) ? N_("GBA DS in EmulationStation: On"): N_("GBA DS in EmulationStation: Off"))
+		          : rowKind[i] == ROW_BANANA ? (banana_integration_on() ? N_("ManandEmu in BananaOS's GBA list: On"): N_("ManandEmu in BananaOS's GBA list: Off"))
+		          : rowKind[i] == ROW_ES     ? (es_integration_on(cfg) ? N_("ManandEmu in EmulationStation: On"): N_("ManandEmu in EmulationStation: Off"))
 		          : rowKind[i] == ROW_RESET  ? (confirmRow == i ? N_("Are you sure? Reset settings"): N_("Reset settings to defaults"))
 		          : rowKind[i] == ROW_DELCFG ? (confirmRow == i ? N_("Are you sure? Delete them"): N_("Delete per-game settings"))
-		          : rowKind[i] == ROW_STATES ? (shared ? N_("Save States: Shared with RetroArch"): N_("Save States: GBA DS's Own"))
+		          : rowKind[i] == ROW_STATES ? (shared ? N_("Save States: Shared with RetroArch"): N_("Save States: ManandEmu's Own"))
 		          : rowKind[i] == ROW_STATES_DIR ? "RetroArch's State Folder"
 		                                     : N_("Updates");
 	}
@@ -3292,9 +3546,9 @@ static void draw_settings(const Config* cfg, int scr, int sel) {
 	int i = sel;
 	const char* text = rowKind[i] == ROW_LANGUAGE ? N_("Automatic follows the system. Text that isn't translated yet stays in English.")
 	                   : rowKind[i] == ROW_BANANA
-	                       ? N_("Games picked in BananaOS's own Game Boy Advance list start in GBA DS when it has "
+	                       ? N_("Games picked in BananaOS's own Game Boy Advance list start in ManandEmu when it has "
 	                         "second-screen support for them. Restart BananaOS after switching this."): rowKind[i] == ROW_ES
-	                       ? N_("Adds GBA DS to the emulators for Game Boy Advance games in EmulationStation. Pick it for one game "
+	                       ? N_("Adds ManandEmu to the emulators for Game Boy Advance games in EmulationStation. Pick it for one game "
 	                         "(its Advanced Game Options > Emulator) or for all of them (the system's advanced settings). "
 	                         "The other emulators keep working as before."): rowKind[i] == ROW_RESET || rowKind[i] == ROW_DELCFG ? NULL
 	                   : rowKind[i] == ROW_STATES ? statesText
@@ -3359,7 +3613,7 @@ static int update_buttons(const UpdateInfo* u, int* ids) {
 		break;
 	case UPD_DONE:
 #ifdef __ANDROID__
-		ids[n++] = UB_BACK; /* (Android's installer is up; it closes GBA DS once it installs) */
+		ids[n++] = UB_BACK; /* (Android's installer is up; it closes ManandEmu once it installs) */
 #endif
 		break;
 	case UPD_CHECKING:
@@ -3405,7 +3659,7 @@ static void draw_updates(int scr, int sel) {
 	ui_dim(scr, 200);
 	ui_fill_round(scr, g.panel, C_HEADER, px * 4);
 	ui_label(scr, g.panel.x + g.panel.w / 2, g.panel.y + px * 12, px * 6,
-	         u.state == UPD_AVAILABLE ? "A new version of GBA DS" : "Updates", C_TEXT);
+	         u.state == UPD_AVAILABLE ? "A new version of ManandEmu" : "Updates", C_TEXT);
 	for (int i = 0; i < nb; ++i) {
 		SDL_Rect b = g.btn[i];
 		const char* label = ids[i] == UB_CHECK  ? N_("Check now"): ids[i] == UB_AUTO   ? (u.autoOn ? N_("Automatic checks: On"): N_("Automatic checks: Off"))
@@ -3421,11 +3675,11 @@ static void draw_updates(int scr, int sel) {
 	switch (u.state) {
 	case UPD_AVAILABLE:
 #ifdef __ANDROID__
-		snprintf(line, sizeof(line), tr("GBA DS v%s is out (this is v%s). Update now to download it (%.1f MB) and install "
+		snprintf(line, sizeof(line), tr("ManandEmu v%s is out (this is v%s). Update now to download it (%.1f MB) and install "
 		         "it: Android asks you to confirm. Your games, saves, states and settings are kept."), u.version,
 		         GBADS_VERSION, u.size / 1048576.0);
 #else
-		snprintf(line, sizeof(line), tr("GBA DS v%s is out (this is v%s). Update now to download it (%.1f MB) and restart "
+		snprintf(line, sizeof(line), tr("ManandEmu v%s is out (this is v%s). Update now to download it (%.1f MB) and restart "
 		         "into it; your games, saves, states and settings are kept."), u.version, GBADS_VERSION, u.size / 1048576.0);
 #endif
 		y = draw_wrapped(scr, tx, y, tw, px, line, C_TEXT) + px * 2;
@@ -3445,10 +3699,10 @@ static void draw_updates(int scr, int sel) {
 	case UPD_DONE: {
 #ifdef __ANDROID__
 		if (u.state == UPD_DONE) {
-			/* Android's installer is asking; it closes GBA DS while it installs */
+			/* Android's installer is asking; it closes ManandEmu while it installs */
 			snprintf(line, sizeof(line),
-			         tr("Confirm the update to v%s in Android's installer. Android closes GBA DS while it installs; open it "
-			         "again afterwards. If Android asks first, allow GBA DS to install apps."), u.version);
+			         tr("Confirm the update to v%s in Android's installer. Android closes ManandEmu while it installs; open it "
+			         "again afterwards. If Android asks first, allow ManandEmu to install apps."), u.version);
 			draw_wrapped(scr, tx, y, tw, px, line, C_TEXT);
 			break;
 		}
@@ -3468,7 +3722,7 @@ static void draw_updates(int scr, int sel) {
 		break;
 	}
 	default: {
-		snprintf(line, sizeof(line), tr("This is GBA DS v%s."), GBADS_VERSION);
+		snprintf(line, sizeof(line), tr("This is ManandEmu v%s."), GBADS_VERSION);
 		if (u.state == UPD_CHECKING) snprintf(line + strlen(line), sizeof(line) - strlen(line), tr(" Checking for a new version..."));
 		else if (u.state == UPD_LATEST) snprintf(line + strlen(line), sizeof(line) - strlen(line), tr(" It's the newest version."));
 		y = draw_wrapped(scr, tx, y, tw, px, line, C_TEXT);
@@ -3481,8 +3735,8 @@ static void draw_updates(int scr, int sel) {
 			y = draw_wrapped(scr, tx, y + px * 3, tw, px, line, C_DIM);
 		}
 		draw_wrapped(scr, tx, y + px * 3, tw, px,
-		             "With automatic checks on, GBA DS looks for a new version once a day when the game list opens, and asks "
-		             "before downloading anything. Updates come from the releases on github.com/kyannon/gba-ds.",
+		             "ManandEmu is based on GBA DS by kyannon, GPL-3.0 (github.com/kyannon/gba-ds). "
+		             "With automatic checks on, it looks for a new version once a day when the game list opens.",
 		             C_DIM);
 	}
 	}
@@ -3699,11 +3953,11 @@ static void la_draw_top(int scr) {
 	int blockH = la_words(scr, 0, px * 9, maxW, false) + px * 8 + px * (en ? 14 : 36);
 	int y0 = px * 30 + (r.h - px * 16 - px * 30 - blockH) / 2;
 	int y = la_words(scr, y0, px * 9, maxW, true) + px * 8;
-	la_line(scr, TF_BOLD, r.w / 2, y, px * 6, r.w - px * 16, N_("Choose the language for GBA DS's menus."), C_TEXT, false);
+	la_line(scr, TF_BOLD, r.w / 2, y, px * 6, r.w - px * 16, N_("Choose the language for ManandEmu's menus."), C_TEXT, false);
 	la_line(scr, TF_BODY, r.w / 2, y + px * 11, px * 4, r.w - px * 16, N_("You can change it later in Settings > System."), C_DIM, false);
 	if (!en) {
 		/* and in English, which most players read some of */
-		la_line(scr, TF_BODY, r.w / 2, y + px * 25, px * 4, r.w - px * 16, "Choose the language for GBA DS's menus.", (SDL_Color) { 120, 117, 142, 255 }, true);
+		la_line(scr, TF_BODY, r.w / 2, y + px * 25, px * 4, r.w - px * 16, "Choose the language for ManandEmu's menus.", (SDL_Color) { 120, 117, 142, 255 }, true);
 		la_line(scr, TF_BODY, r.w / 2, y + px * 33, px * 4, r.w - px * 16, "You can change it later in Settings > System.", (SDL_Color) { 96, 94, 116, 255 }, true);
 	}
 	/* the buttons: A picks, START keeps it */
@@ -3873,7 +4127,7 @@ void library_language_ask(Config* cfg) {
 }
 
 #ifdef __ANDROID__
-/* GammaOS without Dual-Stack Display for GBA DS: its Control Center takes the
+/* GammaOS without Dual-Stack Display for ManandEmu: its Control Center takes the
  * second screen. Said once (issue #36), with how to turn it on; a file in the
  * states folder says it was. */
 static void gammaos_note(Config* cfg) { /* HW-5 */
@@ -3913,8 +4167,8 @@ static void gammaos_note(Config* cfg) { /* HW-5 */
 			ui_fill(scr, (SDL_Rect) { 0, 0, r.w, r.h }, C_BG);
 			ui_label(scr, r.w / 2, r.h / 2 - px * 34, px * 6, tr("Turn on Dual-Stack Display"), C_TEXT);
 			ui_font_wrap(scr, TF_BODY, (r.w - w) / 2, r.h / 2 - px * 20, w, (int) (px * 4),
-			             tr("GammaOS shows its Control Center on the second screen unless Dual-Stack Display is on for GBA DS. "
-			                "Turn it on for GBA DS in GammaOS, then start GBA DS again to use both screens."), C_DIM);
+			             tr("GammaOS shows its Control Center on the second screen unless Dual-Stack Display is on for ManandEmu. "
+			                "Turn it on for ManandEmu in GammaOS, then start ManandEmu again to use both screens."), C_DIM);
 			ui_label(scr, r.w / 2, r.h / 2 + px * 30, px * 4, tr("A: OK"), C_TEXT);
 		}
 		ui_present();
@@ -3944,9 +4198,14 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 #ifdef __3DS__
 	host_log_checkpoint(); /* (a diagnosis build: the log so far to the network) */
 #endif
-	sortMode = !strcmp(cfg->librarySort, "recent") ? 1 : 0;
+	/* 0.6.4: no All tab. Old "all"/"alpha" migrates after the scan:
+	 * Recent when anything was played, else GB Family. */
+	bool filterMigrate = strcmp(cfg->librarySort, "recent") && strcmp(cfg->librarySort, "gb") &&
+	                     strcmp(cfg->librarySort, "nds");
+	sortMode = filterMode = !strcmp(cfg->librarySort, "recent") ? 1
+	                         : !strcmp(cfg->librarySort, "nds") ? 3 : 2;
 	barFocus = false;
-	barSel = sortMode;
+	barSel = sortMode - 1;
 
 	/* the last game played (reselected) */
 	char lastFile[1100], last[1024] = "";
@@ -3962,19 +4221,35 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 	 * kept and only the game just played is looked at again (its patches
 	 * can be switched in the game: GEN-9). Issue #49: a big library took a
 	 * while each time. */
-	if (library_changed(cfg)) {
+	bool libChanged = library_changed(cfg);
+	if (libChanged) {
 		trace("library: scanning the ROM folders");
 		scan(cfg);
 		trace_since("library: scan done", tLib);
-	} else {
+	} 
+	if (filterMigrate) {
+		marks_load(cfg);
+		bool anyPlayed = false;
+		for (int i = 0; i < nAllGames && !anyPlayed; ++i) {
+			const Mark* m = mark_find(allGames[i].path, false);
+			anyPlayed = m && m->played > 0;
+		}
+		sortMode = filterMode = anyPlayed ? 1 : 2;
+		barSel = filterMode - 1;
+		apply_filter(cfg);
+		save_library_cfg(cfg);
+	}
+	if (!libChanged) {
+		apply_filter(cfg); /* (the filter may have changed since) */
 		for (int i = 0; i < nGames; ++i) {
+			if (games[i].nds) continue;
 			struct stat st;
 			if (strcmp(games[i].path, last) || stat(games[i].path, &st) != 0) continue;
 			const char* file = strrchr(games[i].path, '/');
 			entry_patches(cfg, &games[i], file ? file + 1 : games[i].path, (long long) st.st_size, (long long) st.st_mtime);
 		}
 		fprintf(stderr, "library: %d game(s), folders unchanged\n", nGames);
-		sort_games(cfg); /* (a game just played comes first in Recently played) */
+		apply_filter(cfg); /* (a game just played comes first in Recently played) */
 		free_tiles();
 		trace_since("library: list kept (folders unchanged)", tLib);
 	}
@@ -4212,9 +4487,9 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 			}
 			if (btn_pressed(B_A) || btn_pressed(B_START)) {
 				if (settingsSel < nRows) settings_activate(cfg, settingsSel);
-				else setPage = SP_HOME, setSel = SP_SYSTEM;
+				else setPage = SP_HOME, setSel = 6; /* System tile */
 			}
-			if (btn_pressed(B_B) || btn_pressed(B_SELECT) || home_released()) setPage = SP_HOME, setSel = SP_SYSTEM;
+			if (btn_pressed(B_B) || btn_pressed(B_SELECT) || home_released()) setPage = SP_HOME, setSel = 6; /* System tile */
 			Pointer p;
 			while (ui_next_pointer(&p)) {
 				if (p.screen != ls || p.kind != 1) continue;
@@ -4225,7 +4500,7 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 					if (SDL_PointInRect(&pt, &sg.row[i])) hit = i;
 				}
 				if (hit >= 0) settingsSel = hit, settings_activate(cfg, hit);
-				else if (SDL_PointInRect(&pt, &sg.back) || !SDL_PointInRect(&pt, &sg.panel)) settingsSel = nRows, setPage = SP_HOME, setSel = SP_SYSTEM;
+				else if (SDL_PointInRect(&pt, &sg.back) || !SDL_PointInRect(&pt, &sg.panel)) settingsSel = nRows, setPage = SP_HOME, setSel = 6; /* System tile */
 			}
 			pressed = false;
 			ui_clear();
@@ -4234,6 +4509,16 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 			if (nScreens > 1) draw_preview(cfg, ui_other_screen(), sel);
 			ui_present();
 			SDL_Delay(15);
+			continue;
+		}
+		if (btn_pressed(B_L2) || btn_pressed(B_R2)) {
+			/* L2/R2: previous/next category tab (Recent | GB Family | NDS) */
+			int m = filterMode + (btn_pressed(B_R2) ? 1 : -1);
+			if (m < 1) m = 3;
+			if (m > 3) m = 1;
+			barFocus = false;
+			sel = set_sort(cfg, m, sel);
+			scroll = sel >= 0 ? keep_visible(ls, sel, 0) : 0;
 			continue;
 		}
 		if (btn_pressed(B_X)) {
@@ -4251,10 +4536,10 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 
 		if (barFocus) {
 			/* on the sort bar: Left / Right pick a button, A applies it, Down goes back to the games */
-			if (btn_pressed(B_LEFT)) barSel = 0;
-			if (btn_pressed(B_RIGHT)) barSel = 1;
+			if (btn_pressed(B_LEFT)) barSel = SDL_max(0, barSel - 1);
+			if (btn_pressed(B_RIGHT)) barSel = SDL_min(FILTER_COUNT - 1, barSel + 1);
 			if (btn_pressed(B_DOWN)) barFocus = false;
-			if (btn_pressed(B_A) || btn_pressed(B_START)) sel = set_sort(cfg, barSel, sel);
+			if (btn_pressed(B_A) || btn_pressed(B_START)) sel = set_sort(cfg, barSel + 1, sel);
 		} else if (nGames) {
 			if (btn_pressed(B_Y) && sel >= 0) {
 				/* Y: the selected game a favorite, or not any more */
@@ -4275,7 +4560,7 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 			if (btn_pressed(B_L)) dir = -g.cols * g.visibleRows;
 			if (btn_pressed(B_UP) && sel < g.cols) {
 				/* Up from the first row: the sort bar above it */
-				barFocus = true, barSel = sortMode, dir = 0;
+				barFocus = true, barSel = filterMode - 1, dir = 0;
 				scroll = 0;
 			}
 			if (dir) {
@@ -4292,22 +4577,8 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 		while (ui_next_pointer(&p)) {
 			if (p.screen != ls) continue;
 			if (p.kind == 1) {
-				SDL_Rect sb = settings_button(ls), vb = view_button(ls), tb = theme_button(ls), gb = games_button(ls);
+				SDL_Rect sb = settings_button(ls), vb = view_button(ls), tb = theme_button(ls);
 				SDL_Point pt = { p.x, p.y };
-				if (SDL_PointInRect(&pt, &gb)) {
-					/* Supported / All: kept for all games (show_all), the list made again */
-					cfg->showAll = !cfg->showAll;
-					setting_changed(cfg, config_setting("show_all"));
-					setRescan = false;
-					free_thumbs();
-					free_tiles();
-					scan(cfg);
-					thumbFor = -2;
-					sel = nGames ? 0 : -1;
-					scroll = 0;
-					pressed = false;
-					break;
-				}
 				if (SDL_PointInRect(&pt, &tb)) {
 					toggle_theme(cfg);
 					pressed = false;
@@ -4341,12 +4612,12 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 				if (p.y >= g.headerH) {
 					SDL_Point pt = { p.x, p.y };
 					bool used = false;
-					for (int w = 0; w < 2 && nGames && !used; ++w) {
+					for (int w = 0; w < FILTER_COUNT && !used; ++w) {
 						SDL_Rect b = sort_button(ls, &g, scroll, w);
 						if (SDL_PointInRect(&pt, &b)) {
 							used = true;
 							barFocus = false;
-							sel = set_sort(cfg, w, sel);
+							sel = set_sort(cfg, w + 1, sel);
 							scroll = keep_visible(ls, sel, scroll);
 						}
 					}
@@ -4370,7 +4641,7 @@ bool library_run(Config* cfg, char* outPath, size_t outSize) {
 			}
 		}
 
-		if (chosen >= 0) {
+		if (chosen >= 0 && !games[chosen].nds) {
 			/* (its own jobs first, and nothing else started meanwhile) */
 			logo_pause(true);
 			logo_front(games[chosen].code, true);

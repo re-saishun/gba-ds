@@ -30,7 +30,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 #ifndef GBADS_WIDE_REF
 #define GBADS_WIDE_REF "main"
 #endif
-/* GBA DS's list, from the same branch as the widescreen list (main for a
+/* ManandEmu's list, from the same branch as the widescreen list (main for a
  * release, dev for -dev builds, a side build's own branch) */
 #define INDEX_URL "https://raw.githubusercontent.com/kyannon/gba-ds/" GBADS_WIDE_REF "/cheats-index/gba.txt"
 /* the files themselves, from libretro-database's own newest commit */
@@ -69,7 +69,7 @@ bool chtdl_built(void) {
 #endif
 }
 
-/* the list's text -> entries (NULL when it isn't GBA DS's list) */
+/* the list's text -> entries (NULL when it isn't ManandEmu's list) */
 static Entry* parse(const char* text, int* count) {
 	*count = 0;
 	if (strncmp(text, INDEX_HEADER, strlen(INDEX_HEADER))) return NULL;
@@ -192,7 +192,7 @@ static void codes_write(const char* cheatsDir, const char* gameCode, char files[
 	snprintf(tmp, sizeof(tmp), "%s.new", path);
 	FILE* out = fopen(tmp, "w");
 	if (!out) return;
-	fprintf(out, "# GBA DS: cheats downloaded from libretro-database: game code<TAB>file in this folder\n");
+	fprintf(out, "# ManandEmu: cheats downloaded from libretro-database: game code<TAB>file in this folder\n");
 	FILE* in = fopen(path, "r");
 	while (in && fgets(line, sizeof(line), in)) {
 		if (line[0] == '#' || (!strncmp(line, gameCode, 4) && line[4] == '\t')) continue;
@@ -302,7 +302,7 @@ int chtdl_fetch(const char* cheatsDir, const char* romPath, const char* gameCode
 			unlink(tmp);
 			fprintf(stderr, "cheats: %s: %d %s\n", url, code, why);
 			if (code < 0) snprintf(err, errSize, tr("Couldn't download them: %s"), why);
-			else if (code == 404) snprintf(err, errSize, "%s", N_("libretro's files have changed since GBA DS's list was made: try again in a few days"));
+			else if (code == 404) snprintf(err, errSize, "%s", N_("libretro's files have changed since ManandEmu's list was made: try again in a few days"));
 			else if (code != 200) snprintf(err, errSize, tr("Couldn't download them (the server said %d)"), code);
 			else snprintf(err, errSize, "%s", N_("Couldn't save them in the cheats folder"));
 			continue;

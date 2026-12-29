@@ -157,7 +157,7 @@ static int cheat_fits(const Search* s, const char* path, char tags[][TAG_LEN], i
 
 static const char* file_name(const char* path);
 
-/* a file of that name is in the list already (GBA DS's own cheats folder is
+/* a file of that name is in the list already (ManandEmu's own cheats folder is
  * looked at first, so its copy wins over RetroArch's) */
 static bool listed(const Cheats* c, const char* path) {
 	for (int i = 0; i < c->nFiles; ++i) {
@@ -438,7 +438,7 @@ void cheats_load(Cheats* c, const Config* cfg, const char* romPath, const char* 
 #ifdef __ANDROID__
 	snprintf(dirs, sizeof(dirs), "%s", cfg->cheatDir);
 #else
-	/* GBA DS's own cheats folder (gba-ds/cheats), then cheat_dir's folders */
+	/* ManandEmu's own cheats folder (gba-ds/cheats), then cheat_dir's folders */
 	snprintf(dirs, sizeof(dirs), "%s/cheats:%s", cfg->assetDir, cfg->cheatDir);
 #endif
 	char* save;

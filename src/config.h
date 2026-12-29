@@ -30,7 +30,8 @@ extern const char* const shaderNames[SH_COUNT]; /* gba-ds.cfg's names: off, grid
  * select, start, l3, up, down, left, right) or none. HK_REWIND_TOGGLE and
  * HK_FF_TOGGLE turn rewinding / fast-forwarding on until pressed again
  * (issue #88; no button at first). */
-enum { HK_QUIT, HK_GAME, HK_SAVE, HK_LOAD, HK_BAR, HK_SWAP, HK_SHADER, HK_TOGGLE, HK_REWIND_TOGGLE, HK_FF_TOGGLE, HK_COUNT };
+enum { HK_QUIT, HK_GAME, HK_SAVE, HK_LOAD, HK_BAR, HK_SWAP, HK_SHADER, HK_TOGGLE, HK_REWIND_TOGGLE, HK_FF_TOGGLE,
+       HK_SINGLE, HK_LEARNING, HK_COUNT }; /* ManandEmu: toggle_single_screen, learning_screen */
 extern const char* const hotkeyNames[HK_COUNT]; /* quit (close the emulator), close_game, save_state, ... */
 /* Held buttons (issue #88): rewind and fast forward while a button is held,
  * on its own or with the hotkey button (rewind_button = l2,
@@ -131,7 +132,7 @@ typedef struct Config {
 	char cheatDir[1024]; /* RetroArch .cht folders, ':'-separated (searched two levels deep) */
 	char patchDir[1024]; /* patches, a folder per game in it (GEN-9); default: <assetDir>/patches */
 	char libraryView[8]; /* game list: "list" (names), "grid" (two columns of logos) or "grid3" (three) */
-	char librarySort[8]; /* game list: "alpha" (A to Z, the default) or "recent" (last played first); favorites come first in both */
+	char librarySort[16]; /* game list: "alpha" (A to Z, the default) or "recent" (last played first); favorites come first in both */
 	char esConfigDir[512]; /* EmulationStation's config folder (Settings: GBA DS in EmulationStation) */
 	char assetDir[512]; /* logos etc.; default: the data folder */
 	char logoFolder[512]; /* scraped logos, found by the ROM's file name (GEN-11); empty: none */
@@ -159,6 +160,41 @@ typedef struct Config {
 	bool barHint;         /* "Swipe up for quick menu" at a game's start (quick_bar_hint) */
 	bool nameTags;        /* library keeps (USA), (En,Fr) etc. in game names */
 	bool showAll;         /* library lists games without a map profile too */
+	/* ManandEmu: the Nintendo DS page (melonDS DS core, read by the Java side) */
+	char ndsLayout[8];    /* side | stacked */
+	bool ndsControls;     /* floating buttons in NDS games */
+	int ndsOpacity;       /* floating buttons opacity, 30..100 % */
+	char ndsFolder[512];  /* NDS games folder (absolute, or relative to internal storage) */
+	char ndsCore[16];     /* core shown in Settings (only melonDS DS bundled) */
+	bool ndsThreaded;     /* melonDS threaded software renderer */
+	bool ndsJit;          /* melonDS ARM JIT */
+	char touchOverlay[8]; /* floating touch buttons in GBA games: auto | on | off */
+	/* ManandEmu Learning Screen: configuration only for now (OCR/translation
+	 * features read these when they land; nothing here runs yet) */
+	char learnOcr[24];    /* gemini_flash | gemini_pro | multipass | mlkit_offline */
+	char learnApi[16];    /* off | gemini | groq | custom */
+	char learnEndpoint[128];
+	char learnApiKey[128]; /* set by hand in prefs.cfg; never shown in the menus */
+	char learnAnkiDeck[64];
+	bool learnHistory;    /* keep translation history */
+	char learnCombo[8];   /* learn_combo_button: l1 | r1 | l2 | r2 | select | start (hold + D-pad/A/B drives Learning) */
+	bool learnFurigana;
+	/* ManandEmu 0.6.0: 3-screen architecture + Learning Screen + hacks.
+	 * Primary = gameplay, Secondary = map/NDS bottom, Third = Learning. */
+	bool singleScreen;    /* single_screen: one active screen, centered, fit */
+	char thirdScreen[12]; /* third_screen: off | second | split */
+	int activeScreen;     /* active_screen: 0 Primary, 1 Secondary (legacy 2 normalized at load) */
+	char gbaScalingHack[12]; /* 1x | 2x | 3x | 4x | sharp (xBRZ/HQx) */
+	char ndsScalingHack[8];  /* 1x | 2x | 3x | 4x */
+	char gbaShaderHack[20];  /* none|bilinear|sharp_bilinear|lcd_grid|crt|color_boost */
+	char ndsShaderHack[20];
+	int learnDailyLimit, learnDailyCount;
+	char learnLastUsed[32];  /* ISO local timestamp of last API request */
+	bool learnAutoScan;
+	char learnSourceLang[16];
+	float learnRoiX, learnRoiY, learnRoiW, learnRoiH; /* 0..1 of Primary */
+	char hkGba[HK_COUNT][8]; /* hk_gba_*: per-core hotkeys, empty = inherit */
+	char hkNds[HK_COUNT][8]; /* hk_nds_* */
 	int brightTop, brightBottom; /* this app's brightness for each screen, 20..100 (brightness_top / _bottom, issue #56): a dimming layer, not the system's */
 	char accent[16];      /* the menus' colour: purple | blue | teal | green | red | orange | pink (accent) */
 	bool lightTheme;      /* the light theme for the menus' buttons (theme = light) */
@@ -230,7 +266,7 @@ void config_setting_text(const Config* c, const Setting* s, char* out, size_t n)
 /* step by dir (+1 / -1), round at the ends; false if nothing changed */
 bool config_setting_step(Config* c, const Setting* s, int dir);
 /* the lines gba-ds.cfg would hold for the setting's value: [n][2] key, value; returns n */
-int config_setting_lines(const Config* c, const Setting* s, char lines[2][2][24]);
+int config_setting_lines(const Config* c, const Setting* s, char lines[2][2][160]);
 /* Updates (or adds) key = value lines in a file of the app's own (prefs.cfg), keeping
  * every other line. */
 void config_kv_update(const char* path, const char* header, int n, const char* const kv[][2]);
