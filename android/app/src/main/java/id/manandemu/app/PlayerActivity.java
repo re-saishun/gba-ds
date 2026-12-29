@@ -56,6 +56,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private boolean startedOnce = false;
     private boolean errorShown = false;
     private Thread emuThread, audioThread;
+    private volatile int coreSampleRate = 32728;
     private AudioTrack audioTrack;
     private volatile int inputMask = 0;
     private volatile int motionMask = 0; // hat + left stick as D-pad
@@ -350,21 +351,22 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
      * Settings). Core Settings shows only the running core — here
      * melonDS, in the exact melonDS Core Settings order; the main
      * Settings shows GBA + melonDS. Values read/write prefs.cfg. */
+    private QuickMenu quickMenu;
+    private int menuPage;
+
     private void showMenu() {
-        String[] cats = {"Game", "Display", "Screens", "Controls",
-                "Speed and sound", "Core Settings (melonDS)"};
-        new AlertDialog.Builder(this)
-                .setTitle("ManandEmu — " + core.systemName)
-                .setItems(cats, (d, which) -> showMenuPage(which))
-                .show();
+        if (isFinishing() || (quickMenu != null && quickMenu.isShowing())) return;
+        inputMask = 0; /* nothing stays held in the game under the menu */
+        motionMask = 0;
+        sendInput();
+        quickMenu = new QuickMenu(this, this::showMenuPage);
+        showMenuPage(0);
+        quickMenu.show();
     }
 
     private void menuList(String title, String[] items,
                           java.util.function.IntConsumer onPick) {
-        new AlertDialog.Builder(this).setTitle(title)
-                .setItems(items, (d, which) -> onPick.accept(which))
-                .setNegativeButton("‹ Menu", (d, w) -> showMenu())
-                .show();
+        if (quickMenu != null) quickMenu.page(menuPage, items, onPick);
     }
 
     private void putCfg(String k, String v) {
@@ -374,6 +376,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void showMenuPage(int page) {
+        menuPage = page;
         LearnStore store = new LearnStore(this);
         switch (page) {
             case 0: // Game
@@ -707,15 +710,17 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             }, "manandemu-watchdog").start();
             runOnUiThread(this::applyLayout);
             NativeHost.nativeLoadRam(sramPath());
+            coreSampleRate = (int) statValue(result, "rate=", 32728);
+            double fps = statValue(result, "fps=", 59.83);
             startAudio();
-            long frameNanos = 1_000_000_000L / 60;
+            long frameNanos = (long) (1_000_000_000L / fps);
+            long next = System.nanoTime();
             while (running) {
-                long start = System.nanoTime();
                 NativeHost.nativeRunFrame();
-                long sleepMs = (frameNanos - (System.nanoTime() - start)) / 1_000_000L;
-                if (sleepMs > 0) {
-                    try { Thread.sleep(sleepMs); } catch (InterruptedException ignored) {}
-                }
+                next += frameNanos;
+                long wait = next - System.nanoTime();
+                if (wait > 0) java.util.concurrent.locks.LockSupport.parkNanos(wait);
+                else if (wait < -4 * frameNanos) next = System.nanoTime(); /* too far behind */
             }
             NdsLog.stage(this, "emu loop ended, saving SRAM + nativeStop");
             NativeHost.nativeSaveRam(sramPath());
@@ -723,6 +728,17 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             NdsLog.stage(this, "emu thread done");
         }, "manandemu-emu", 8 * 1024 * 1024);
         emuThread.start();
+    }
+
+    /** A number after key in nativeStart's "OK 256x384 fps=59.83 rate=32728". */
+    private static double statValue(String s, String key, double def) {
+        int i = s.indexOf(key);
+        if (i < 0) return def;
+        int a = i + key.length(), b = s.indexOf(' ', a);
+        try {
+            double v = Double.parseDouble(s.substring(a, b < 0 ? s.length() : b));
+            return v > 0 ? v : def;
+        } catch (NumberFormatException e) { return def; }
     }
 
     private String sramPath() { return gamePath + ".srm"; }
@@ -831,7 +847,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void startAudio() {
-        int sampleRate = 44100;
+        int sampleRate = coreSampleRate; /* melonDS DS: 32728 Hz, not 44100 */
         int minBuffer = AudioTrack.getMinBufferSize(sampleRate,
                 AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
         audioTrack = new AudioTrack.Builder()
@@ -842,7 +858,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                         .setSampleRate(sampleRate)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setBufferSizeInBytes(Math.max(minBuffer, sampleRate)).build();
+                .setBufferSizeInBytes(Math.max(minBuffer * 2, sampleRate / 4)).build();
         audioTrack.play();
         audioThread = new Thread(() -> {
             short[] buffer = new short[2048];

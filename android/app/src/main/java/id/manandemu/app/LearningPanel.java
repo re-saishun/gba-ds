@@ -76,8 +76,10 @@ public final class LearningPanel extends FrameLayout {
         // drew a thick dark/tinted outline around the panel.
         setBackgroundColor(0xFF121526);
         setVisibility(GONE);
-        setFocusable(true);
-        setFocusableInTouchMode(true);
+        // The controller belongs to the game: the panel and its buttons are
+        // never focusable. Only the learn combo drives it (handleComboKey).
+        setFocusable(false);
+        setFocusableInTouchMode(false);
 
         // CRT/pixel-matrix overlay locked inside the Secondary bezel slot:
         // scanlines + vignette drawn over the panel, touches pass through.
@@ -136,7 +138,7 @@ public final class LearningPanel extends FrameLayout {
         private boolean active;
         IconTab(Activity a, int kind) {
             super(a); this.kind = kind;
-            setClickable(true); setFocusable(true);
+            setClickable(true); setFocusable(false);
         }
         void setActive(boolean on) { active = on; invalidate(); }
         @Override protected void onDraw(Canvas c) {
@@ -211,7 +213,6 @@ public final class LearningPanel extends FrameLayout {
         store.reload();
         store.checkDailyReset();
         setVisibility(VISIBLE);
-        requestFocus();
         post(this::applyMode);
         rebuild();
         handler.removeCallbacks(autoScan);
@@ -246,7 +247,6 @@ public final class LearningPanel extends FrameLayout {
                 java.util.List<View> items = collectActions();
                 if (!items.isEmpty()) {
                     View sel = items.get(Math.min(selIndex, items.size() - 1));
-                    sel.requestFocus();
                     sel.performClick();
                     // Click may rebuild (index reset there) or not
                     // (checkbox): re-apply the cursor either way.
@@ -328,7 +328,6 @@ public final class LearningPanel extends FrameLayout {
         cur.setCornerRadius(dp(4));
         sel.setForeground(cur);
         if (!isPanelVisible()) return; // highlight ready, don't steal focus/scroll
-        sel.requestFocus();
         if (scroll && contentScroll != null) {
             int top = 0;
             for (View v = sel; v != null && v != content;
@@ -396,26 +395,6 @@ public final class LearningPanel extends FrameLayout {
                     lp.leftMargin + lp.width, h - lp.topMargin);
     }
 
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent e) {
-        // Panel-focus path (e.g. GBA host): same cursor as the combo.
-        if (getVisibility() == VISIBLE) {
-            switch (keyCode) {
-                case KeyEvent.KEYCODE_DPAD_LEFT:
-                    tab = (tab + 3) % 4; rebuild(); return true;
-                case KeyEvent.KEYCODE_DPAD_RIGHT:
-                    tab = (tab + 1) % 4; rebuild(); return true;
-                case KeyEvent.KEYCODE_DPAD_UP: moveSelection(-1); return true;
-                case KeyEvent.KEYCODE_DPAD_DOWN: moveSelection(1); return true;
-                case KeyEvent.KEYCODE_BUTTON_A:
-                case KeyEvent.KEYCODE_DPAD_CENTER:
-                case KeyEvent.KEYCODE_ENTER:
-                    return handleComboKey(KeyEvent.KEYCODE_BUTTON_A);
-            }
-        }
-        return super.onKeyDown(keyCode, e);
-    }
-
     private TextView text(String s, int size, int color) {
         TextView t = new TextView(activity);
         t.setText(s);
@@ -433,6 +412,7 @@ public final class LearningPanel extends FrameLayout {
 
     private Button button(String label, OnClickListener l) {
         Button b = new Button(activity);
+        b.setFocusable(false);
         b.setText(label);
         b.setTextSize(11);
         b.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
@@ -561,6 +541,7 @@ public final class LearningPanel extends FrameLayout {
 
     private void buildSettings() {
         CheckBox furi = new CheckBox(activity);
+        furi.setFocusable(false);
         furi.setText("Furigana");
         styleCheck(furi);
         furi.setChecked(store.getBool("learn_furigana", true));
@@ -571,6 +552,8 @@ public final class LearningPanel extends FrameLayout {
         content.addView(furi);
 
         CheckBox auto = new CheckBox(activity);
+
+        auto.setFocusable(false);
         auto.setText("Auto-scan (tiap 8 detik)");
         styleCheck(auto);
         auto.setChecked(store.getBool("learn_auto_scan", false));
@@ -592,6 +575,7 @@ public final class LearningPanel extends FrameLayout {
             rebuild();
         });
         CheckBox contrast = new CheckBox(activity);
+        contrast.setFocusable(false);
         contrast.setText("Contrast/sharpness boost sebelum OCR");
         styleCheck(contrast);
         contrast.setChecked(store.getBool("learn_ocr_contrast", true));
@@ -646,6 +630,8 @@ public final class LearningPanel extends FrameLayout {
         form.addView(key);
 
         CheckBox show = new CheckBox(activity);
+
+        show.setFocusable(false);
         show.setText("Show API key");
         show.setOnCheckedChangeListener((v, on) -> key.setInputType(InputType.TYPE_CLASS_TEXT
                 | (on ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD

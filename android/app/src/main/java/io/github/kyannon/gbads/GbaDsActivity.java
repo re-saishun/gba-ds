@@ -27,6 +27,7 @@ import android.util.TypedValue;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -282,6 +283,15 @@ public class GbaDsActivity extends SDLActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (handleLearnCombo(event)) return true;
+        /* Whatever holds view focus (a touched text field, a button), a
+         * gamepad key goes to the game surface while Learning is up. */
+        if (learningPanel != null && learningPanel.isPanelVisible() && mSurface != null
+                && (event.getSource() & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK
+                        | InputDevice.SOURCE_DPAD) & ~InputDevice.SOURCE_CLASS_MASK) != 0
+                && !(event.getKeyCode() == KeyEvent.KEYCODE_BACK && padHasBackAndSelect(event))
+                && !mSurface.hasFocus()) {
+            mSurface.requestFocus();
+        }
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && padHasBackAndSelect(event)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK);
@@ -291,6 +301,30 @@ public class GbaDsActivity extends SDLActivity {
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    private int learnHatX, learnHatY;
+
+    /* Many pads report the D-pad as a hat axis, not as keys. */
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if ((event.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+            int x = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X));
+            int y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y));
+            if (learnComboHeld && learningPanel != null && learningPanel.isPanelVisible()) {
+                if (x != 0 && x != learnHatX) learningPanel.handleComboKey(
+                        x < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
+                if (y != 0 && y != learnHatY) learningPanel.handleComboKey(
+                        y < 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN);
+                if (x != 0 || y != 0) learnComboUsed = true;
+                learnHatX = x;
+                learnHatY = y;
+                return true; /* never the game's while the combo is held */
+            }
+            learnHatX = x;
+            learnHatY = y;
+        }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     private static boolean padHasBackAndSelect(KeyEvent event) {

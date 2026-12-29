@@ -974,21 +974,33 @@ static void blit_fit(const uint8_t *data, size_t pitch, int bpp,
     if (ow < 1) ow = 1;
     if (oh < 1) oh = 1;
     int ox = dx + (dw - ow) / 2, oy = dy + (dh - oh) / 2;
+    const uint32_t step = (uint32_t)(65536.0 / scale);
+    const bool blend = g_shader_hack == 1 || g_shader_hack == 2 || g_scale_hack > 1;
+    const bool plain = !blend && g_shader_hack < 3;
     for (int y = 0; y < oh; y++) {
-        unsigned src_y = sy + (unsigned)((double)y / scale);
+        unsigned src_y = sy + (unsigned)(((uint64_t)y * step) >> 16);
         if (src_y >= sy + sh) src_y = sy + sh - 1;
         const uint8_t *src_row = data + (size_t)src_y * pitch;
         int ty = oy + y;
         if (ty < 0 || ty >= buffer->height) continue;
         uint32_t *dst_row = (uint32_t *)((uint8_t *)buffer->bits +
                                           (size_t)ty * buffer->stride * 4);
+        if (plain && fmt == PIXFMT_XRGB8888 && ox >= 0 && ox + ow <= buffer->width) {
+            const uint32_t *in = (const uint32_t *)src_row + sx;
+            uint32_t *out = dst_row + ox, fx = 0;
+            for (int x = 0; x < ow; x++, fx += step) {
+                uint32_t v = in[(fx >> 16) < sw ? (fx >> 16) : sw - 1];
+                out[x] = 0xFF000000u | ((v & 0xFFu) << 16) | (v & 0xFF00u) | ((v >> 16) & 0xFFu);
+            }
+            continue;
+        }
         for (int x = 0; x < ow; x++) {
-            unsigned src_x = sx + (unsigned)((double)x / scale);
+            unsigned src_x = sx + (unsigned)(((uint64_t)x * step) >> 16);
             if (src_x >= sx + sw) src_x = sx + sw - 1;
             int tx = ox + x;
             if (tx < 0 || tx >= buffer->width) continue;
             uint32_t px = convert_pixel(src_row + (size_t)src_x * bpp, fmt);
-            if ((g_shader_hack == 1 || g_shader_hack == 2 || g_scale_hack > 1) && src_x + 1 < sx + sw) {
+            if (blend && src_x + 1 < sx + sw) {
                 double fx = (double)x / scale - (double)(src_x - sx);
                 if (fx > 0.5) {
                     uint32_t q = convert_pixel(src_row + (size_t)(src_x + 1) * bpp, fmt);
@@ -1118,6 +1130,21 @@ static void present_frame(const void *data, unsigned w, unsigned h,
     }
     int vw = g_view_w > 0 ? g_view_w : (int)w;
     int vh = g_view_h > 0 ? g_view_h : (int)h;
+    /* Software blit cost grows with the buffer: compose at about 2x the DS
+     * screen size (3x for the grid/scanline shaders) with the view's aspect
+     * and let the hardware compositor scale it to the display. */
+    {
+        int ss = (g_shader_hack == 3 || g_shader_hack == 4) ? 3 : 2;
+        int boxes_x = (g_layout == 0 || g_layout == 4) ? 2 : 1;
+        int boxes_y = (g_layout == 1 || g_layout == 5) ? 2 : 1;
+        double kx = (double)vw / (256 * ss * boxes_x);
+        double ky = (double)vh / (192 * ss * boxes_y);
+        double k = kx > ky ? kx : ky; /* the fitted picture's scale */
+        if (k > 1.0) {
+            vw = (int)(vw / k + 0.5);
+            vh = (int)(vh / k + 0.5);
+        }
+    }
     if (vw != g_window_w || vh != g_window_h) {
         int gr = ANativeWindow_setBuffersGeometry(g_window, vw, vh,
                                                   WINDOW_FORMAT_RGBA_8888);
