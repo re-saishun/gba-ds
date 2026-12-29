@@ -1,0 +1,28 @@
+name: Assemble ManandEmu binary files
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: manandemu
+      - name: Reassemble chunked binaries
+        run: |
+          set -e
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a third_party/mlkit
+          cat .manandemu-parts/melondsds_libretro_android.so.part* > android/app/src/main/jniLibs/arm64-v8a/melondsds_libretro_android.so
+          cat .manandemu-parts/text-recognition-bundled-common-17.0.0.aar.part* > third_party/mlkit/text-recognition-bundled-common-17.0.0.aar
+          echo "9915df9386e7dec21ef1a9584e56d1fb1386ff60e5cc3b5ea411b5926a02d8a0  android/app/src/main/jniLibs/arm64-v8a/melondsds_libretro_android.so" | sha256sum -c -
+          echo "115069e15c148000156465d2468c52649bb69fdeb08e9eb95be226818de597f2  third_party/mlkit/text-recognition-bundled-common-17.0.0.aar" | sha256sum -c -
+          rm -rf .manandemu-parts
+      - name: Commit assembled files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Add melonDS core and ML Kit bundled common (assembled from chunks)"
+          git push origin manandemu
